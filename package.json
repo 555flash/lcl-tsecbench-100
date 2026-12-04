@@ -6,20 +6,28 @@
   "main": "index.js",
   "exports": {
     ".": "./index.js",
-    "./package.json": "./package.json"
+    "./ui-host": "./ui-host.js",
+    "./client": "./dist/ui/client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc",
-    "test": "npm run build && node --check index.js && node --test test/*.test.mjs"
+    "build": "tsc && node scripts/build-client.mjs",
+    "test": "npm run build && node --check index.js && node --check ui-host.js && node --test test/*.test.mjs"
   },
-  "description": "LCL (Link Connect Liquid) — 极简零摩擦 DSH 自主攻防编排框架：神经元无损 Markdown 记忆、Sapper 式指挥官编排、死路洁净反证子代理、3 态物理生命周期与无人值守目标续航。",
+  "description": "LCL (Link Connect Liquid) — 极简零摩擦 DSH 自主攻防编排框架：生命之海神经元上下文生命周期管理、Sapper 式指挥官编排、死路洁净反证子代理、3 态物理生命周期与无人值守目标续航。",
   "license": "MIT",
   "files": [
     "index.js",
+    "ui-host.js",
     "dist/**/*.js",
     "dist/**/*.d.ts",
+    "dist/ui/bg/*.mp4",
     "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
     "README.md"
   ],
   "engines": {
@@ -67,6 +75,15 @@
     "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   },
   "devDependencies": {

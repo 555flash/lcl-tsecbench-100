@@ -5,9 +5,11 @@ import path from 'node:path'
 import { DEFAULT_LCL_CONFIG, type LclConfig } from './memory/types.js'
 import { renderLclPersonaPrefix, renderLclPersonaSuffix } from './prompts.js'
 import { createLclGuard, OverrideTracker } from './runtime/guard.js'
+import { noteKnownLclRoot, registerLclRuntime } from './runtime/hub.js'
 import { LclLifecycleEngine } from './runtime/lifecycle.js'
 import { isLclAgent, isStrictLclAgent, LclSessionRegistry } from './runtime/registry.js'
 import { registerLclTools } from './tools/register.js'
+import { apply as applyUiHost } from './ui/host.js'
 
 export * from './memory/types.js'
 export { LclStore, loadCrossPatterns, appendCrossPattern, extractFlagValue } from './memory/store.js'
@@ -34,10 +36,24 @@ function resolveConfig(pluginConfig: Record<string, any> = {}): LclConfig {
 }
 
 export async function apply(ctx: any, pluginConfig: Record<string, any> = {}) {
+  if (pluginConfig.mode === 'ui-host') {
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['webServer'], (webCtx: any) => applyUiHost(webCtx))
+    } else {
+      applyUiHost(ctx)
+    }
+    return
+  }
+
   const config = resolveConfig(pluginConfig)
   const registry = new LclSessionRegistry()
   const overrides = new OverrideTracker()
   const lifecycle = new LclLifecycleEngine({ ctx, registry, config })
+  const unregisterHub = registerLclRuntime({
+    id: `lcl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    registry,
+    lifecycle,
+  })
 
   if (typeof ctx.tools?.guard === 'function') {
     ctx.tools.guard(createLclGuard({ ctx, registry, lifecycle, overrides, config }))
@@ -117,6 +133,7 @@ export async function apply(ctx: any, pluginConfig: Record<string, any> = {}) {
         if (typeof off === 'function') off()
       }
       lifecycle.dispose()
+      unregisterHub()
     }
   }
 

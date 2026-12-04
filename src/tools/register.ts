@@ -9,6 +9,7 @@ import { delegationDepthOf } from '../runtime/dsh-adapter.js'
 import type { OverrideTracker } from '../runtime/guard.js'
 import type { LclLifecycleEngine } from '../runtime/lifecycle.js'
 import { buildRefuterBrief } from '../runtime/refuter.js'
+import { noteKnownLclRoot } from '../runtime/hub.js'
 import { type LclSessionRegistry } from '../runtime/registry.js'
 
 const VALID_WRITE_KINDS = new Set([
@@ -82,6 +83,7 @@ export function registerLclTools({
 
       const storePath = await registry.resolveStorePath(ctx, args?.store, agent, kind === 'init')
       const store = new LclStore(storePath)
+      noteKnownLclRoot(store.root)
 
       if (kind === 'init') {
         const ownerSession = agent ? registry.rootKeyOf(ctx, agent) : null

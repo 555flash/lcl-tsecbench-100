@@ -169,3 +169,9 @@
           - id: tool-plugin-market
             name: '@deepseek-ai/dsh-plugin-market/tools'
             disabled: true
+    # Web / Desktop 宿主根域挂接的「生命之海」UI API（无 Web UI profile 自动禁用，不泄漏预设作用域服务）
+    - id: lcl-ui-host
+      name: 'dsh-preset-lcl'
+      disabled: !!js "(() => { const p = ctx.get('profileContext'); return p ? !p.startedBundles.includes('@deepseek-ai/dsh-web-app') : false })()"
+      config:
+        mode: ui-host

@@ -171,6 +171,22 @@ export class LclLifecycleEngine {
     set.add(section.toLowerCase())
   }
 
+  markSectionCollapsed(storeRoot: string, section: string): void {
+    const canonical = canonicalRoot(storeRoot) ?? storeRoot
+    this.expandedSectionsByRoot.get(canonical)?.delete(section.toLowerCase())
+  }
+
+  async abortWorker(workerId: string): Promise<boolean> {
+    const track = this.workers.get(workerId)
+    if (!track) return false
+    track.state = 'stopped'
+    const rootAgent = this.resolveRootAgent(track.parentSessionId ?? workerId)
+    const ok = abortChildAgent(this.ctx, workerId, rootAgent)
+    this.clearTimers(workerId)
+    this.workers.delete(workerId)
+    return ok || true
+  }
+
   getExpandedSections(storeRoot: string): ReadonlySet<string> {
     const canonical = canonicalRoot(storeRoot) ?? storeRoot
     return this.expandedSectionsByRoot.get(canonical) ?? new Set<string>()
