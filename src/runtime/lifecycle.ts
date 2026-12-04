@@ -399,14 +399,27 @@ export class LclLifecycleEngine {
       if (worker.state === 'running' && worker.writes === 0) {
         if (!worker.escalated && worker.steps >= this.config.stallSteps) {
           worker.escalated = true
-          const childAgent = (this.ctx?.get?.('agents') ?? this.ctx?.root?.get?.('agents'))?.get?.(worker.id)
-          if (childAgent && this.config.enableEffortTiering) {
-            void applyEffortAsync(this.ctx, childAgent, 'stalled').then((e) => {
-              if (e) worker.effort = e
-            })
-          }
+          // Must defer out of synchronous Session.append publication to avoid DSH re-entrancy crash!
+          const wid = worker.id
+          const t = setTimeout(() => {
+            const childAgent = (this.ctx?.get?.('agents') ?? this.ctx?.root?.get?.('agents'))?.get?.(wid)
+            if (childAgent && this.config.enableEffortTiering) {
+              void applyEffortAsync(this.ctx, childAgent, 'stalled')
+                .then((e) => {
+                  const cur = this.workers.get(wid)
+                  if (e && cur) cur.effort = e
+                })
+                .catch(() => {})
+            }
+          }, 0)
+          t.unref?.()
         } else if (worker.steps >= this.config.stallSteps * 2) {
-          void this.enterConcluding(worker.id, 'stall')
+          // Must defer out of synchronous Session.append publication before calling childAgent.steer()!
+          const wid = worker.id
+          const t = setTimeout(() => {
+            void this.enterConcluding(wid, 'stall').catch(() => {})
+          }, 0)
+          t.unref?.()
         }
       }
       return

@@ -44,17 +44,21 @@ export async function injectCompat(
 ): Promise<boolean> {
   const body = String(text ?? '').trim()
   if (!body || !agent) return false
-  if (typeof agent.inject === 'function') {
-    await agent.inject(buildNoticePayload(agent, body, options))
-    return true
-  }
-  if (typeof agent.steer === 'function') {
-    await agent.steer(buildNoticePayload(agent, body, options))
-    return true
-  }
-  if (typeof agent.followup === 'function') {
-    await agent.followup(buildNoticePayload(agent, body, options))
-    return true
+  try {
+    if (typeof agent.inject === 'function') {
+      await agent.inject(buildNoticePayload(agent, body, options))
+      return true
+    }
+    if (typeof agent.steer === 'function') {
+      await agent.steer(buildNoticePayload(agent, body, options))
+      return true
+    }
+    if (typeof agent.followup === 'function') {
+      await agent.followup(buildNoticePayload(agent, body, options))
+      return true
+    }
+  } catch {
+    return false
   }
   return false
 }
@@ -66,11 +70,15 @@ export async function steerCompat(
 ): Promise<boolean> {
   const body = String(text ?? '').trim()
   if (!body || !agent) return false
-  if (typeof agent.steer === 'function') {
-    await agent.steer(buildNoticePayload(agent, body, options))
-    return true
+  try {
+    if (typeof agent.steer === 'function') {
+      await agent.steer(buildNoticePayload(agent, body, options))
+      return true
+    }
+    return await injectCompat(agent, body, options)
+  } catch {
+    return false
   }
-  return injectCompat(agent, body, options)
 }
 
 export function contextPercentCompat(ctx: any, session: any): number | null {

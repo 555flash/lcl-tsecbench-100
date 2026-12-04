@@ -93,39 +93,59 @@ export async function apply(ctx: any, pluginConfig: Record<string, any> = {}) {
     const offs: Array<() => void> = []
     if (typeof bus?.on === 'function') {
       offs.push(bus.on('agent/created', async (info: any) => {
-        if (info?.agent) await lifecycle.onAgentCreated(info)
+        try {
+          if (info?.agent) await lifecycle.onAgentCreated(info)
+        } catch {
+          // Never crash host process on optional lifecycle hooks
+        }
       }))
       offs.push(bus.on('subagent/start', (info: any) => {
-        if (!info?.id) return
-        const parentId = info.parentSessionId
-        const parentKnown = Boolean(
-          parentId && (registry.lookup(ctx, { session: { id: parentId } }) || registry.parentBySession.has(parentId)),
-        )
-        let parentIsLcl = false
-        if (!parentKnown && parentId) {
-          try {
-            const p = (ctx.get?.('agents') ?? ctx.root?.get?.('agents'))?.get?.(parentId)
-            parentIsLcl = Boolean(p && isStrictLclAgent(ctx, p))
-          } catch {
-            // ignore
+        try {
+          if (!info?.id) return
+          const parentId = info.parentSessionId
+          const parentKnown = Boolean(
+            parentId && (registry.lookup(ctx, { session: { id: parentId } }) || registry.parentBySession.has(parentId)),
+          )
+          let parentIsLcl = false
+          if (!parentKnown && parentId) {
+            try {
+              const p = (ctx.get?.('agents') ?? ctx.root?.get?.('agents'))?.get?.(parentId)
+              parentIsLcl = Boolean(p && isStrictLclAgent(ctx, p))
+            } catch {
+              // ignore
+            }
           }
-        }
-        if (parentKnown || parentIsLcl) {
-          registry.onSubagentStart(info)
-          lifecycle.onSubagentStart(info)
+          if (parentKnown || parentIsLcl) {
+            registry.onSubagentStart(info)
+            lifecycle.onSubagentStart(info)
+          }
+        } catch {
+          // ignore
         }
       }))
       offs.push(bus.on('subagent/end', (info: any) => {
-        if (info?.id) {
-          lifecycle.onSubagentEnd(info)
-          registry.forget(info.id)
+        try {
+          if (info?.id) {
+            lifecycle.onSubagentEnd(info)
+            registry.forget(info.id)
+          }
+        } catch {
+          // ignore
         }
       }))
       offs.push(bus.on('session/event', (session: any, event: any) => {
-        lifecycle.onSessionEvent(session, event)
+        try {
+          lifecycle.onSessionEvent(session, event)
+        } catch {
+          // ignore
+        }
       }))
       offs.push(bus.on('agent/turn-stopping', async (payload: any) => {
-        await lifecycle.onTurnStopping({ agent: payload?.agent, turn: payload?.turn })
+        try {
+          await lifecycle.onTurnStopping({ agent: payload?.agent, turn: payload?.turn })
+        } catch {
+          // ignore
+        }
       }))
     }
     return () => {

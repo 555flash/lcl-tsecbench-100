@@ -5853,7 +5853,7 @@ window.__ModuleLoader__.load({
               st.queue = []
               st.activity = 'rest'
               st.activityTimer = 2600
-              if (track.dockVisible) speakChibi('alert', 4200, { immediate: false })
+              if (track.dockVisible) runtimeRef.current.speakChibi?.('alert', 4200, { immediate: false })
             } else {
               st.prevAlert = st.hasAlert
             }
@@ -5950,7 +5950,7 @@ window.__ModuleLoader__.load({
                     const cat = st.hasAlert
                       ? 'alert'
                       : (st.isRunning ? (Math.random() < 0.65 ? 'running' : 'weather') : (Math.random() < 0.55 ? 'weather' : 'bag'))
-                    speakChibi(cat, 4200, { immediate: false })
+                    runtimeRef.current.speakChibi?.(cat, 4200, { immediate: false })
                   }
                 }
               }

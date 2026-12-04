@@ -391,16 +391,36 @@ test('3-State Physical Lifecycle: stall auto-escalates low->high, enters CONCLUD
     await emit('agent/turn-stopping', { agent: cmd, turn: { reason: { kind: 'aborted' } } })
     assert.equal(cmd.injected.length, beforeAbortCount)
 
-    // 2 steps with 0 writes -> auto-escalate effort from low to high
-    await emit('session/event', w1.session, { type: 'step/start' })
-    await emit('session/event', w1.session, { type: 'step/start' })
-    await new Promise((r) => setTimeout(r, 10))
-    assert.equal(w1.selectedModels.at(-1)?.reasoningEffort, 'high', 'stalled worker should escalate to high effort')
+    // 2 steps with 0 writes -> auto-escalate effort from low to high (MUST NOT re-enter synchronously during session/event!)
+    let publishing = false
+    const origSelect = w1.model.select
+    const origSteer = w1.steer
+    w1.model.select = (m) => {
+      if (publishing) throw new Error('session append cannot reenter while another append is being published')
+      return origSelect(m)
+    }
+    w1.steer = async (msg) => {
+      if (publishing) throw new Error('session append cannot reenter while another append is being published')
+      return origSteer(msg)
+    }
+    const publishStepStart = async () => {
+      publishing = true
+      try {
+        await emit('session/event', w1.session, { type: 'step/start' })
+      } finally {
+        publishing = false
+      }
+    }
 
-    // 4 steps (2 * stallSteps) with 0 writes -> transitions into CONCLUDING read-only lock!
-    await emit('session/event', w1.session, { type: 'step/start' })
-    await emit('session/event', w1.session, { type: 'step/start' })
-    await new Promise((r) => setTimeout(r, 10))
+    await publishStepStart()
+    await publishStepStart()
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(w1.selectedModels.at(-1)?.reasoningEffort, 'high', 'stalled worker should escalate to high effort after publication unwinds')
+
+    // 4 steps (2 * stallSteps) with 0 writes -> transitions into CONCLUDING read-only lock asynchronously (zero re-entrancy)!
+    await publishStepStart()
+    await publishStepStart()
+    await new Promise((r) => setTimeout(r, 20))
 
     assert.match(runGuard({ agent: w1, name: 'bash', arguments: { command: 'ls' } }) ?? '', /lcl-concluding/)
     assert.equal(runGuard({ agent: w1, name: 'lcl_write', arguments: { text: 'dump findings' } }), undefined, 'lcl_write must stay allowed during CONCLUDING')
