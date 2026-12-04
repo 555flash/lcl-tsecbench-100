@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.lcl/
+.lcl-global/
+.DS_Store
+*.log
+*.tgz

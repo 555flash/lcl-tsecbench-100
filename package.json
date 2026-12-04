@@ -1,0 +1,76 @@
+{
+  "name": "dsh-preset-lcl",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "npm run build && node --check index.js && node --test test/*.test.mjs"
+  },
+  "description": "LCL (Link Connect Liquid) — 极简零摩擦 DSH 自主攻防编排框架：神经元无损 Markdown 记忆、Sapper 式指挥官编排、死路洁净反证子代理、3 态物理生命周期与无人值守目标续航。",
+  "license": "MIT",
+  "files": [
+    "index.js",
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.0-0 <0.4.0-0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-agent-instructions": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-agent-preset": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-command-compact": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-command-goal": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-compaction-basic": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-compaction-tool-result-pruner": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-experimental-tool-worktree": ">=0.2.1-alpha.2 <0.4.0-0",
+    "@deepseek-ai/dsh-experimental-worktree": ">=0.2.1-alpha.2 <0.4.0-0",
+    "@deepseek-ai/dsh-plugin-manager": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-plugin-market": ">=0.2.1-alpha.4 <0.4.0-0",
+    "@deepseek-ai/dsh-session-query-sqlite": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-terminal": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-terminal-bash": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-terminal-panel": ">=0.2.2-rc.2 <0.4.0-0",
+    "@deepseek-ai/dsh-time-context": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-ask-user": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-bash": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-fs": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-fs-search": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-goal": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-jobs": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-office": ">=0.2.2-rc.2 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-present": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-pwsh": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-ralph": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-schedule": ">=0.2.1-alpha.1 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-session-query": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-subagent": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-subagent-control": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-terminal": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-web": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-workflow": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-workflow-ptc": ">=0.2.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-working-directory": ">=0.2.1-alpha.2 <0.4.0-0"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}
