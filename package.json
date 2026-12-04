@@ -15,6 +15,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc && node scripts/build-client.mjs",
+    "sync:dsh": "node scripts/sync-dsh.mjs",
     "test": "npm run build && node --check index.js && node --check ui-host.js && node --test test/*.test.mjs"
   },
   "description": "LCL (Link Connect Liquid) — 极简零摩擦 DSH 自主攻防编排框架：生命之海神经元上下文生命周期管理、Sapper 式指挥官编排、死路洁净反证子代理、3 态物理生命周期与无人值守目标续航。",

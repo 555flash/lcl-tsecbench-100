@@ -2417,21 +2417,21 @@ window.__ModuleLoader__.load({
       }
 
       /* Scoped Conversation Stage Injection Layer */
-      html[data-sapper-chat="active"] [data-conversation-content] {
+      html[data-lcl-chat="active"] [data-conversation-content] {
         position: relative;
         isolation: isolate;
       }
-      html[data-sapper-chat="active"] [data-conversation-scroll] {
+      html[data-lcl-chat="active"] [data-conversation-scroll] {
         position: relative;
         z-index: 2;
         background: transparent !important;
       }
-      html[data-sapper-chat="active"] [data-composer-seat],
-      html[data-sapper-chat="active"][data-sapper-chat-mode="light"] [data-composer-seat] {
+      html[data-lcl-chat="active"] [data-composer-seat],
+      html[data-lcl-chat="active"][data-lcl-chat-mode="light"] [data-composer-seat] {
         background: transparent !important;
         background-image: none !important;
       }
-      .sap-chat-stage-layer {
+      .lcl-chat-stage-layer {
         position: absolute;
         inset: 0;
         z-index: 0;
@@ -2439,10 +2439,10 @@ window.__ModuleLoader__.load({
         overflow: hidden;
         transition: opacity .35s ease;
       }
-      .sap-chat-stage-layer[data-sap-mode="dark"] {
+      .lcl-chat-stage-layer[data-sap-mode="dark"] {
         background: #040807;
       }
-      .sap-chat-stage-layer[data-sap-mode="light"] {
+      .lcl-chat-stage-layer[data-sap-mode="light"] {
         background: #F4F8F6;
       }
       .sap-chat-matrix-canvas {
@@ -2456,17 +2456,17 @@ window.__ModuleLoader__.load({
         mix-blend-mode: normal;
         transition: opacity .55s ease;
       }
-      .sap-chat-stage-layer[data-sap-mode="light"] .sap-chat-matrix-canvas {
+      .lcl-chat-stage-layer[data-sap-mode="light"] .sap-chat-matrix-canvas {
         opacity: 0.86;
         mix-blend-mode: normal;
       }
-      .sap-chat-stage-layer[data-sap-phase="active"] .sap-chat-matrix-canvas {
+      .lcl-chat-stage-layer[data-sap-phase="active"] .sap-chat-matrix-canvas {
         opacity: 0.72;
       }
-      .sap-chat-stage-layer[data-sap-mode="light"][data-sap-phase="active"] .sap-chat-matrix-canvas {
+      .lcl-chat-stage-layer[data-sap-mode="light"][data-sap-phase="active"] .sap-chat-matrix-canvas {
         opacity: 0.64;
       }
-      .sap-chat-stage-layer[data-sap-stage-mode="matrix"] .sap-chat-matrix-canvas {
+      .lcl-chat-stage-layer[data-sap-stage-mode="matrix"] .sap-chat-matrix-canvas {
         opacity: 1;
       }
       .sap-chat-reading-scrim {
@@ -2478,10 +2478,10 @@ window.__ModuleLoader__.load({
         background: linear-gradient(90deg, rgba(4, 9, 8, 0.94) 0%, rgba(4, 9, 8, 0.90) 54%, rgba(4, 9, 8, 0.68) 68%, rgba(4, 9, 8, 0.16) 82%, rgba(4, 9, 8, 0) 96%);
         transition: opacity .55s cubic-bezier(0.22, 1, 0.36, 1);
       }
-      .sap-chat-stage-layer[data-sap-mode="light"] .sap-chat-reading-scrim {
+      .lcl-chat-stage-layer[data-sap-mode="light"] .sap-chat-reading-scrim {
         background: linear-gradient(90deg, rgba(246, 250, 248, 0.95) 0%, rgba(246, 250, 248, 0.92) 54%, rgba(246, 250, 248, 0.72) 68%, rgba(246, 250, 248, 0.18) 82%, rgba(246, 250, 248, 0) 96%);
       }
-      .sap-chat-stage-layer[data-sap-phase="active"] .sap-chat-reading-scrim {
+      .lcl-chat-stage-layer[data-sap-phase="active"] .sap-chat-reading-scrim {
         opacity: 1;
       }
       .sap-cutout-aura {
@@ -2497,21 +2497,21 @@ window.__ModuleLoader__.load({
         background: radial-gradient(ellipse at 50% 48%, rgba(36, 224, 181, 0.22) 0%, rgba(15, 142, 107, 0.08) 46%, rgba(4, 8, 7, 0) 76%);
         transition: opacity .55s ease, bottom .55s cubic-bezier(0.22, 1, 0.36, 1), height .55s cubic-bezier(0.22, 1, 0.36, 1), background .42s ease;
       }
-      .sap-chat-stage-layer[data-sap-mode="light"] .sap-cutout-aura {
+      .lcl-chat-stage-layer[data-sap-mode="light"] .sap-cutout-aura {
         background: radial-gradient(ellipse at 50% 48%, rgba(14, 143, 107, 0.16) 0%, rgba(32, 206, 158, 0.08) 46%, rgba(244, 248, 246, 0) 76%);
       }
-      .sap-chat-stage-layer[data-sap-theme="iris"] .sap-cutout-aura {
+      .lcl-chat-stage-layer[data-sap-theme="iris"] .sap-cutout-aura {
         background: radial-gradient(ellipse at 50% 48%, rgba(56, 189, 248, 0.22) 0%, rgba(14, 165, 233, 0.09) 46%, transparent 76%);
       }
-      .sap-chat-stage-layer[data-sap-theme="tokyo3"] .sap-cutout-aura {
+      .lcl-chat-stage-layer[data-sap-theme="tokyo3"] .sap-cutout-aura {
         background: radial-gradient(ellipse at 50% 48%, rgba(108, 218, 200, 0.20) 0%, rgba(56, 164, 142, 0.08) 46%, transparent 76%);
       }
-      .sap-chat-stage-layer[data-sap-theme="flowers"] .sap-cutout-aura {
+      .lcl-chat-stage-layer[data-sap-theme="flowers"] .sap-cutout-aura {
         background: radial-gradient(ellipse at 50% 48%, rgba(232, 201, 122, 0.20) 0%, rgba(36, 204, 162, 0.10) 46%, transparent 76%);
       }
-      .sap-chat-stage-layer[data-sap-theme="ember"] .sap-cutout-aura,
-      .sap-chat-stage-layer[data-sap-wall="butterfly"] .sap-cutout-aura,
-      html[data-sapper-chat-alert="1"] .sap-chat-stage-layer .sap-cutout-aura {
+      .lcl-chat-stage-layer[data-sap-theme="ember"] .sap-cutout-aura,
+      .lcl-chat-stage-layer[data-sap-wall="butterfly"] .sap-cutout-aura,
+      html[data-lcl-chat-alert="1"] .lcl-chat-stage-layer .sap-cutout-aura {
         background: radial-gradient(ellipse at 50% 48%, rgba(244, 106, 78, 0.25) 0%, rgba(212, 82, 56, 0.10) 48%, transparent 76%);
       }
       .sap-cutout-stage {
@@ -2550,14 +2550,14 @@ window.__ModuleLoader__.load({
         opacity: 0.72;
         transition: opacity .35s ease;
       }
-      .sap-chat-stage-layer[data-sap-mode="light"] .sap-chat-fg-matrix-canvas {
+      .lcl-chat-stage-layer[data-sap-mode="light"] .sap-chat-fg-matrix-canvas {
         mix-blend-mode: normal;
         opacity: 0.52;
       }
-      .sap-chat-stage-layer[data-sap-stage-mode="matrix"] .sap-cutout-aura,
-      .sap-chat-stage-layer[data-sap-stage-mode="matrix"] .sap-cutout-stage,
-      .sap-chat-stage-layer[data-sap-stage-mode="matrix"] .sap-chat-fg-matrix-canvas,
-      .sap-chat-stage-layer[data-sap-stage-mode="matrix"] .sap-cutout-fg-fusion {
+      .lcl-chat-stage-layer[data-sap-stage-mode="matrix"] .sap-cutout-aura,
+      .lcl-chat-stage-layer[data-sap-stage-mode="matrix"] .sap-cutout-stage,
+      .lcl-chat-stage-layer[data-sap-stage-mode="matrix"] .sap-chat-fg-matrix-canvas,
+      .lcl-chat-stage-layer[data-sap-stage-mode="matrix"] .sap-cutout-fg-fusion {
         opacity: 0;
       }
       .sap-cutout-poster, .sap-cutout-canvas, .sap-cutout-ghost {
@@ -2600,20 +2600,20 @@ window.__ModuleLoader__.load({
         opacity: 0;
         pointer-events: none;
       }
-      .sap-chat-stage-layer[data-sap-mode="dark"] .sap-cutout-poster,
-      .sap-chat-stage-layer[data-sap-mode="dark"] .sap-cutout-canvas {
+      .lcl-chat-stage-layer[data-sap-mode="dark"] .sap-cutout-poster,
+      .lcl-chat-stage-layer[data-sap-mode="dark"] .sap-cutout-canvas {
         filter: drop-shadow(0 0 22px rgba(36, 224, 181, 0.24)) drop-shadow(0 16px 34px rgba(4, 10, 8, 0.55));
       }
-      .sap-chat-stage-layer[data-sap-mode="light"] .sap-cutout-poster,
-      .sap-chat-stage-layer[data-sap-mode="light"] .sap-cutout-canvas {
+      .lcl-chat-stage-layer[data-sap-mode="light"] .sap-cutout-poster,
+      .lcl-chat-stage-layer[data-sap-mode="light"] .sap-cutout-canvas {
         filter: drop-shadow(0 0 18px rgba(56, 189, 248, 0.20)) drop-shadow(0 12px 26px rgba(14, 48, 40, 0.14));
       }
-      .sap-chat-stage-layer[data-sap-theme="ember"] .sap-cutout-poster,
-      .sap-chat-stage-layer[data-sap-theme="ember"] .sap-cutout-canvas,
-      .sap-chat-stage-layer[data-sap-wall="butterfly"] .sap-cutout-poster,
-      .sap-chat-stage-layer[data-sap-wall="butterfly"] .sap-cutout-canvas,
-      html[data-sapper-chat-alert="1"] .sap-chat-stage-layer[data-sap-mode="dark"] .sap-cutout-poster,
-      html[data-sapper-chat-alert="1"] .sap-chat-stage-layer[data-sap-mode="dark"] .sap-cutout-canvas {
+      .lcl-chat-stage-layer[data-sap-theme="ember"] .sap-cutout-poster,
+      .lcl-chat-stage-layer[data-sap-theme="ember"] .sap-cutout-canvas,
+      .lcl-chat-stage-layer[data-sap-wall="butterfly"] .sap-cutout-poster,
+      .lcl-chat-stage-layer[data-sap-wall="butterfly"] .sap-cutout-canvas,
+      html[data-lcl-chat-alert="1"] .lcl-chat-stage-layer[data-sap-mode="dark"] .sap-cutout-poster,
+      html[data-lcl-chat-alert="1"] .lcl-chat-stage-layer[data-sap-mode="dark"] .sap-cutout-canvas {
         filter: drop-shadow(0 0 24px rgba(244, 106, 78, 0.28)) drop-shadow(0 16px 34px rgba(20, 6, 8, 0.58));
       }
       .sap-cutout-fg-fusion {
@@ -2629,7 +2629,7 @@ window.__ModuleLoader__.load({
         inset: 0;
         background: linear-gradient(180deg, rgba(4, 10, 9, 0.24) 0%, rgba(4, 8, 7, 0.02) 38%, rgba(4, 8, 7, 0.36) 80%, rgba(4, 8, 7, 0.78) 100%);
       }
-      .sap-chat-stage-layer[data-sap-mode="light"] .sap-cutout-fg-fusion::after {
+      .lcl-chat-stage-layer[data-sap-mode="light"] .sap-cutout-fg-fusion::after {
         background: linear-gradient(180deg, rgba(244, 248, 246, 0.30) 0%, rgba(244, 248, 246, 0.04) 40%, rgba(244, 248, 246, 0.38) 80%, rgba(244, 248, 246, 0.76) 100%);
       }
       .sap-chat-editorial-rail {
@@ -2642,7 +2642,7 @@ window.__ModuleLoader__.load({
         z-index: 5;
         transition: opacity .3s ease;
       }
-      .sap-chat-stage-layer[data-sap-stage-mode="minimal"] .sap-chat-editorial-rail {
+      .lcl-chat-stage-layer[data-sap-stage-mode="minimal"] .sap-chat-editorial-rail {
         opacity: 0.25;
       }
       .sap-chat-editorial-inner {
@@ -2658,17 +2658,17 @@ window.__ModuleLoader__.load({
         letter-spacing: 0.08em;
         line-height: 1;
       }
-      .sap-chat-stage-layer[data-sap-mode="dark"] .sap-chat-editorial-solid {
+      .lcl-chat-stage-layer[data-sap-mode="dark"] .sap-chat-editorial-solid {
         color: rgba(237, 247, 244, 0.14);
       }
-      .sap-chat-stage-layer[data-sap-mode="dark"] .sap-chat-editorial-outline {
+      .lcl-chat-stage-layer[data-sap-mode="dark"] .sap-chat-editorial-outline {
         color: transparent;
         -webkit-text-stroke: 1.2px rgba(92, 255, 226, 0.28);
       }
-      .sap-chat-stage-layer[data-sap-mode="light"] .sap-chat-editorial-solid {
+      .lcl-chat-stage-layer[data-sap-mode="light"] .sap-chat-editorial-solid {
         color: rgba(14, 28, 24, 0.11);
       }
-      .sap-chat-stage-layer[data-sap-mode="light"] .sap-chat-editorial-outline {
+      .lcl-chat-stage-layer[data-sap-mode="light"] .sap-chat-editorial-outline {
         color: transparent;
         -webkit-text-stroke: 1.2px rgba(14, 143, 107, 0.26);
       }
@@ -2693,7 +2693,7 @@ window.__ModuleLoader__.load({
         animation: sapChatSheen 14s ease infinite;
         opacity: 0.72;
       }
-      html[data-sapper-chat-typing="1"] .sap-chat-aurora-line {
+      html[data-lcl-chat-typing="1"] .sap-chat-aurora-line {
         animation-duration: 7s;
       }
       .sap-chat-aurora-glow {
@@ -2701,14 +2701,14 @@ window.__ModuleLoader__.load({
         width: 100%;
         background: linear-gradient(180deg, rgba(36, 224, 181, 0.15) 0%, rgba(36, 224, 181, 0) 100%);
       }
-      html[data-sapper-chat-alert="1"] .sap-chat-aurora-line {
+      html[data-lcl-chat-alert="1"] .sap-chat-aurora-line {
         background: linear-gradient(90deg, rgba(255, 59, 92, 0.2), #FF3B5C, #F46A4E, #F59E0B, #FF3B5C, rgba(255, 59, 92, 0.2));
         background-size: 240% 100%;
       }
-      html[data-sapper-chat-alert="1"] .sap-chat-aurora-glow {
+      html[data-lcl-chat-alert="1"] .sap-chat-aurora-glow {
         background: linear-gradient(180deg, rgba(255, 59, 92, 0.18) 0%, rgba(244, 106, 78, 0) 100%);
       }
-      html[data-sapper-chat="active"] [data-composer-card] {
+      html[data-lcl-chat="active"] [data-composer-card] {
         position: relative;
         overflow: hidden;
         border-radius: 0 !important;
@@ -2722,7 +2722,7 @@ window.__ModuleLoader__.load({
         box-shadow: none !important;
         transition: border-color .28s ease, background-color .28s ease !important;
       }
-      html[data-sapper-chat="active"] [data-composer-card] > :not(.sap-composer-fx-canvas) {
+      html[data-lcl-chat="active"] [data-composer-card] > :not(.sap-composer-fx-canvas) {
         position: relative;
         z-index: 1;
       }
@@ -2735,23 +2735,23 @@ window.__ModuleLoader__.load({
         pointer-events: none;
         z-index: 0;
       }
-      html[data-sapper-chat="active"][data-sapper-chat-mode="light"] [data-composer-card] {
+      html[data-lcl-chat="active"][data-lcl-chat-mode="light"] [data-composer-card] {
         background: rgba(248, 253, 251, 0.84) !important;
         border-top-color: rgba(14, 143, 107, 0.38) !important;
         border-bottom-color: rgba(14, 143, 107, 0.28) !important;
         box-shadow: none !important;
       }
-      html[data-sapper-chat="active"][data-sapper-chat-focused="1"] [data-composer-card] {
+      html[data-lcl-chat="active"][data-lcl-chat-focused="1"] [data-composer-card] {
         border-top-color: rgba(92, 255, 226, 0.72) !important;
         border-bottom-color: rgba(92, 255, 226, 0.56) !important;
         box-shadow: none !important;
       }
-      html[data-sapper-chat="active"][data-sapper-chat-mode="light"][data-sapper-chat-focused="1"] [data-composer-card] {
+      html[data-lcl-chat="active"][data-lcl-chat-mode="light"][data-lcl-chat-focused="1"] [data-composer-card] {
         border-top-color: rgba(14, 143, 107, 0.62) !important;
         border-bottom-color: rgba(14, 143, 107, 0.48) !important;
         box-shadow: none !important;
       }
-      html[data-sapper-chat="active"][data-sapper-chat-alert="1"] [data-composer-card] {
+      html[data-lcl-chat="active"][data-lcl-chat-alert="1"] [data-composer-card] {
         border-top-color: rgba(244, 106, 78, 0.72) !important;
         border-bottom-color: rgba(244, 106, 78, 0.58) !important;
       }
@@ -2862,7 +2862,7 @@ window.__ModuleLoader__.load({
         border: 1px solid var(--sap-teal);
         flex-shrink: 0;
       }
-      html[data-sapper-chat-alert="1"] .sap-chat-dock-avatar {
+      html[data-lcl-chat-alert="1"] .sap-chat-dock-avatar {
         border-color: #FF3B5C;
       }
       .sap-chibi-pet {
@@ -3243,8 +3243,8 @@ window.__ModuleLoader__.load({
       .sap-root.sap-sess-root[data-sap-mode="light"] {
         background: #F4F8F6;
       }
-      [data-conversation-content][data-sapper-view-overlay="1"] > .sap-chat-stage-layer,
-      [data-conversation-content]:has([data-sapper-ui="session"]) > .sap-chat-stage-layer {
+      [data-conversation-content][data-sapper-view-overlay="1"] > .lcl-chat-stage-layer,
+      [data-conversation-content]:has([data-sapper-ui="session"]) > .lcl-chat-stage-layer {
         opacity: 0 !important;
         visibility: hidden !important;
         transition: none !important;
@@ -3254,8 +3254,8 @@ window.__ModuleLoader__.load({
         background: #040807 !important;
         border-top: 1px solid var(--sap-border);
       }
-      html[data-sapper-chat-mode="light"] [data-conversation-content][data-sapper-view-overlay="1"] [data-composer-seat],
-      html[data-sapper-chat-mode="light"] [data-conversation-content]:has([data-sapper-ui="session"]) [data-composer-seat] {
+      html[data-lcl-chat-mode="light"] [data-conversation-content][data-sapper-view-overlay="1"] [data-composer-seat],
+      html[data-lcl-chat-mode="light"] [data-conversation-content]:has([data-sapper-ui="session"]) [data-composer-seat] {
         background: #F4F8F6 !important;
       }
       [data-conversation-content][data-sapper-view-overlay="1"] [data-composer-card],
@@ -3264,8 +3264,8 @@ window.__ModuleLoader__.load({
         backdrop-filter: none !important;
         -webkit-backdrop-filter: none !important;
       }
-      html[data-sapper-chat-mode="light"] [data-conversation-content][data-sapper-view-overlay="1"] [data-composer-card],
-      html[data-sapper-chat-mode="light"] [data-conversation-content]:has([data-sapper-ui="session"]) [data-composer-card] {
+      html[data-lcl-chat-mode="light"] [data-conversation-content][data-sapper-view-overlay="1"] [data-composer-card],
+      html[data-lcl-chat-mode="light"] [data-conversation-content]:has([data-sapper-ui="session"]) [data-composer-card] {
         background: #F8FDFB !important;
       }
       .sap-sess-shell {
@@ -3481,9 +3481,9 @@ window.__ModuleLoader__.load({
       @media (prefers-reduced-motion: reduce) {
         .sap-edge-flow, .sap-node-pulse, .sap-view-enter,
         .sap-chat-aurora-line, .sap-chat-dock-ribbon,
-        html[data-sapper-chat="active"][data-sapper-chat-running="1"] [data-composer-card],
-        html[data-sapper-chat="active"][data-sapper-chat-typing="1"] [data-composer-card],
-        html[data-sapper-chat="active"][data-sapper-chat-alert="1"] [data-composer-card] {
+        html[data-lcl-chat="active"][data-lcl-chat-running="1"] [data-composer-card],
+        html[data-lcl-chat="active"][data-lcl-chat-typing="1"] [data-composer-card],
+        html[data-lcl-chat="active"][data-lcl-chat-alert="1"] [data-composer-card] {
           animation: none !important;
         }
       }
@@ -3491,10 +3491,10 @@ window.__ModuleLoader__.load({
 
     function ensureStyles() {
       if (typeof document === 'undefined') return
-      let tag = document.getElementById('sapper-ui-styles')
+      let tag = document.getElementById('lcl-ui-styles')
       if (!tag) {
         tag = document.createElement('style')
-        tag.id = 'sapper-ui-styles'
+        tag.id = 'lcl-ui-styles'
         document.head.appendChild(tag)
       }
       if (tag.textContent !== CSS) tag.textContent = CSS
@@ -5877,7 +5877,7 @@ window.__ModuleLoader__.load({
               activeKey = st.gestureRow
             } else {
               st.gestureRow = ''
-              const isTyping = document.documentElement?.dataset?.sapperChatTyping === '1'
+              const isTyping = document.documentElement?.dataset?.lclChatTyping === '1'
               if (isTyping) {
                 if (st.activity === 'play' && st.playRow === 'napping') {
                   st.queue = []
@@ -5965,7 +5965,7 @@ window.__ModuleLoader__.load({
           } else {
             if (activeKey === 'idle' && st.patrolEnabled && typeof document !== 'undefined') {
               const docDs = document.documentElement?.dataset
-              if (docDs?.sapperChatFocused === '1' || docDs?.sapperChatTyping === '1') {
+              if (docDs?.lclChatFocused === '1' || docDs?.lclChatTyping === '1') {
                 activeKey = 'waiting'
               }
             }
@@ -6568,21 +6568,21 @@ window.__ModuleLoader__.load({
           if (typeof document === 'undefined') return undefined
           const htmlEl = document.documentElement
           if (!isSapper) {
-            delete htmlEl.dataset.sapperChat
-            delete htmlEl.dataset.sapperChatRunning
-            delete htmlEl.dataset.sapperChatAlert
-            delete htmlEl.dataset.sapperChatMode
-            delete htmlEl.dataset.sapperChatFocused
-            delete htmlEl.dataset.sapperChatTyping
+            delete htmlEl.dataset.lclChat
+            delete htmlEl.dataset.lclChatRunning
+            delete htmlEl.dataset.lclChatAlert
+            delete htmlEl.dataset.lclChatMode
+            delete htmlEl.dataset.lclChatFocused
+            delete htmlEl.dataset.lclChatTyping
             return undefined
           }
           ensureStyles()
-          htmlEl.dataset.sapperChat = 'active'
-          htmlEl.dataset.sapperChatMode = dshMode
-          if (isRunning) htmlEl.dataset.sapperChatRunning = '1'
-          else delete htmlEl.dataset.sapperChatRunning
-          if (hasAlert) htmlEl.dataset.sapperChatAlert = '1'
-          else delete htmlEl.dataset.sapperChatAlert
+          htmlEl.dataset.lclChat = 'active'
+          htmlEl.dataset.lclChatMode = dshMode
+          if (isRunning) htmlEl.dataset.lclChatRunning = '1'
+          else delete htmlEl.dataset.lclChatRunning
+          if (hasAlert) htmlEl.dataset.lclChatAlert = '1'
+          else delete htmlEl.dataset.lclChatAlert
 
           if (stageRef.current) {
             stageRef.current.dataset.sapMode = dshMode
@@ -6695,9 +6695,9 @@ window.__ModuleLoader__.load({
           const buckets = createMatrixBuckets()
 
           if (host) {
-            for (const old of [...host.querySelectorAll(':scope > .sap-chat-stage-layer')]) old.remove()
+            for (const old of [...host.querySelectorAll(':scope > .lcl-chat-stage-layer')]) old.remove()
             layer = document.createElement('div')
-            layer.className = 'sap-chat-stage-layer'
+            layer.className = 'lcl-chat-stage-layer'
             layer.dataset.sapMode = dshMode
             layer.dataset.sapStageMode = stageMode
             layer.dataset.sapWall = activeWallId || 'none'
@@ -7050,7 +7050,7 @@ window.__ModuleLoader__.load({
                   fx.canvasEl.height = th
                 }
                 fx.ctx.setTransform(cdpr, 0, 0, cdpr, 0, 0)
-                const isFocused = htmlEl.dataset.sapperChatFocused === '1'
+                const isFocused = htmlEl.dataset.lclChatFocused === '1'
                 renderComposerInnerFx(fx.ctx, cw, ch, fx, blended, mst.mode, mst.isRunning, isFocused)
               }
             }
@@ -7073,7 +7073,7 @@ window.__ModuleLoader__.load({
               const hasBurst = Boolean(
                 fx.ripples.length > 0
                 || fx.motes.length > 0
-                || htmlEl.dataset.sapperChatTyping === '1'
+                || htmlEl.dataset.lclChatTyping === '1'
                 || wallRefs.current.crossfading,
               )
               const minMs = wallRefs.current.pausedByOverlay ? 200 : (hasBurst ? 32 : 60)
@@ -7127,11 +7127,11 @@ window.__ModuleLoader__.load({
 
             const onFocusIn = (e) => {
               if (!inCard(e.target)) return
-              htmlEl.dataset.sapperChatFocused = '1'
+              htmlEl.dataset.lclChatFocused = '1'
             }
             const onFocusOut = (e) => {
               if (!inCard(e.target) || inCard(e.relatedTarget)) return
-              delete htmlEl.dataset.sapperChatFocused
+              delete htmlEl.dataset.lclChatFocused
               composerFxRef.current.hoverTarget = 0
             }
             const onCardMouseMove = (e) => {
@@ -7148,9 +7148,9 @@ window.__ModuleLoader__.load({
             }
             const onTypingImpulse = (e) => {
               if (!inCard(e.target)) return
-              htmlEl.dataset.sapperChatTyping = '1'
+              htmlEl.dataset.lclChatTyping = '1'
               if (typingTimer) window.clearTimeout(typingTimer)
-              typingTimer = window.setTimeout(() => { delete htmlEl.dataset.sapperChatTyping }, 450)
+              typingTimer = window.setTimeout(() => { delete htmlEl.dataset.lclChatTyping }, 450)
               matrixStateRef.current.typingEnergy = 1
 
               const rawText = readComposerInput(e.target)
@@ -7290,12 +7290,12 @@ window.__ModuleLoader__.load({
                   if (el && el.parentNode) el.parentNode.removeChild(el)
                 })
               }
-              delete htmlEl.dataset.sapperChat
-              delete htmlEl.dataset.sapperChatRunning
-              delete htmlEl.dataset.sapperChatAlert
-              delete htmlEl.dataset.sapperChatMode
-              delete htmlEl.dataset.sapperChatFocused
-              delete htmlEl.dataset.sapperChatTyping
+              delete htmlEl.dataset.lclChat
+              delete htmlEl.dataset.lclChatRunning
+              delete htmlEl.dataset.lclChatAlert
+              delete htmlEl.dataset.lclChatMode
+              delete htmlEl.dataset.lclChatFocused
+              delete htmlEl.dataset.lclChatTyping
             }
           }
           return undefined
