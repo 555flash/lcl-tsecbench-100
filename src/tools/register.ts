@@ -16,11 +16,20 @@ const VALID_WRITE_KINDS = new Set([
   'init', 'reopen', 'override', 'finding', 'cred', 'deadend', 'refute', 'flag', 'complete',
 ])
 
-function textOut() {
+function textOut(schemaNote?: string) {
   return {
-    render(result: any) {
-      return typeof result?.message === 'string' ? result.message : JSON.stringify(result)
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['ok', 'message'],
+      properties: {
+        ok: { type: 'boolean', description: '是否成功' },
+        message: { type: 'string', description: schemaNote ?? '面向模型的结果文本' },
+      },
     },
+    render: (_args: unknown, value: { message?: string } | null | undefined) => [
+      { type: 'text', text: String(value?.message ?? '') },
+    ],
   }
 }
 
