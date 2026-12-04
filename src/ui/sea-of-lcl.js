@@ -1292,20 +1292,28 @@
     }
 
     // -----------------------------------------------------------------------
-    // 2. Session-Scoped「生命之海」Tab (`conversation.view`, replaces「战情」)
+    // 2. Session-Scoped「生命之海」Tab (`conversation.view`, Mode-Scoped)
     // -----------------------------------------------------------------------
     function makeLclSessionSeaView(pluginCtx) {
       return function LclSessionSeaView(props) {
         const rootRef = useRefCompat(null)
         const dshMode = useDshTheme(rootRef)
         const propSessionId = props?.injectedSessionId || props?.sessionId || props?.session?.id || ''
+        const propPreset = typeof props?.useSessions === 'function'
+          ? props.useSessions((s) => {
+              const v = s?.byId?.[propSessionId]?.projectionValues?.agentPreset
+              return typeof v === 'string' ? v : ''
+            })
+          : (typeof props?.session?.header?.agentPreset === 'string' ? props.session.header.agentPreset : '')
         const propCwd = typeof props?.useSessions === 'function'
           ? props.useSessions((s) => {
               const c = s?.byId?.[propSessionId]?.cwd ?? s?.byId?.[propSessionId]?.header?.cwd
               return typeof c === 'string' ? c : ''
             })
           : (typeof props?.session?.cwd === 'string' ? props.session.cwd : '')
-        const wsCtx = useActiveWorkspaceContext(pluginCtx, { propSessionId, propCwd })
+        const wsCtx = useActiveWorkspaceContext(pluginCtx, { propSessionId, propPreset, propCwd })
+        const effectivePreset = propPreset || wsCtx.preset || ''
+        const isLclMode = !effectivePreset || /^lcl$/i.test(effectivePreset)
         const [toast, setToast] = React.useState(null)
         const notify = React.useCallback((msg, err = false) => {
           setToast({ msg, err })
@@ -1324,6 +1332,17 @@
           'data-sap-mode': dshMode,
           style: { height: '100%', display: 'flex', flexDirection: 'column' },
         },
+        !isLclMode
+          ? h('div', {
+              style: {
+                padding: '7px 14px',
+                borderBottom: '1px solid var(--sap-border)',
+                background: 'var(--sap-glass-subtle)',
+                fontSize: 11.5,
+                color: 'var(--sap-muted)',
+              },
+            }, `当前会话模式为「${effectivePreset}」；切换至「LCL 自主攻防」模式即可自动激活 Matrix-01 生命之海实时同步。`)
+          : null,
         h(SeaOfLclView, {
           sessionId: propSessionId || wsCtx.sessionId || '',
           cwd: propCwd || wsCtx.cwd || wsCtx.workspacePath || '',
