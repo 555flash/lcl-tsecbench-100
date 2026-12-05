@@ -10,6 +10,7 @@ import {
   classifyWorkerRole,
   compileSynapticMemory,
   desiredEffortForRole,
+  evaluateCampaignClosure,
   extractPatternFingerprints,
   LclStore,
   loadCrossPatterns,
@@ -17,6 +18,7 @@ import {
   sanitizePatternText,
 } from '../index.js'
 import { buildSeaPayload, createLclUiRequestHandler } from '../ui-host.js'
+import { evaluateMountInventory } from './mount-check.mjs'
 
 function createMockDshHost(workDir) {
   const tools = new Map()
@@ -1148,6 +1150,148 @@ test('UI payload & actions: nucleus exposes authoritative state and every consol
       store.readVerdictsSync().some((v) => v.type === 'campaign_status' && v.status === 'completed' && v.envEpoch === 2),
       'hard_stop must persist an authoritative campaign_status verdict',
     )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 13. L2 挂载门禁：退化必须失败，不能只打印
+// ---------------------------------------------------------------------------
+
+test('Mount gate: every degradation produces a failure, healthy mount produces none', () => {
+  const healthy = {
+    id: 'lcl',
+    broken: undefined,
+    rows: [
+      { entryId: 'lcl-native', moduleName: 'dsh-preset-lcl', enabled: true, fiberState: 2 },
+      { entryId: 'tool-bash', moduleName: '@deepseek-ai/dsh-tool-bash', enabled: true, fiberState: 2 },
+      { entryId: 'tool-pwsh', moduleName: '@deepseek-ai/dsh-tool-pwsh', enabled: false, fiberState: undefined },
+    ],
+  }
+  assert.deepEqual(evaluateMountInventory(healthy, []), [])
+
+  const cases = [
+    ['inventory 缺失', null, []],
+    ['broken 非空', { ...healthy, broken: 'mount failed' }, []],
+    ['rows 为空', { ...healthy, rows: [] }, []],
+    ['rows 非数组', { ...healthy, rows: undefined }, []],
+    ['启用行 FAILED', { ...healthy, rows: [{ ...healthy.rows[0], fiberState: 3 }] }, []],
+    ['启用行 PENDING', { ...healthy, rows: [{ ...healthy.rows[0], fiberState: 0 }] }, []],
+    ['启用行状态缺失', { ...healthy, rows: [{ ...healthy.rows[0], fiberState: undefined }] }, []],
+    ['lcl-native 缺失', { ...healthy, rows: [healthy.rows[1]] }, []],
+    ['lcl-native 被禁用', { ...healthy, rows: [{ ...healthy.rows[0], enabled: false }, healthy.rows[1]] }, []],
+    ['leakedServices 非空', healthy, ['terminals']],
+  ]
+  for (const [name, inventory, leaked] of cases) {
+    const failures = evaluateMountInventory(inventory, leaked)
+    assert.ok(failures.length > 0, `退化场景必须失败: ${name}`)
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 14. 唯一收口真值：驱动与插件共用同一语义（含崩溃窗口）
+// ---------------------------------------------------------------------------
+
+test('evaluateCampaignClosure: shared contract with reconcileWithVerdicts, incl. epoch crash window', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'lcl-closure-'))
+  const makeStore = async ({ meta, events = [], verdicts = [] }) => {
+    const store = new LclStore(dir)
+    await store.init({ goal: 'g', expectedFlags: meta.expectedFlags, verificationMode: meta.verificationMode })
+    writeFileSync(store.metaFile, JSON.stringify(meta, null, 2))
+    writeFileSync(store.eventsFile, events.map((e) => JSON.stringify(e)).join('\n') + (events.length ? '\n' : ''))
+    writeFileSync(store.verdictsFile, verdicts.map((v) => JSON.stringify(v)).join('\n') + (verdicts.length ? '\n' : ''))
+    return store
+  }
+  const baseEvent = (seq, epoch, kind = 'finding') => ({
+    id: `ev-${seq}`,
+    seq,
+    ts: new Date(Date.now() + seq * 1000).toISOString(),
+    kind,
+    section: 'general',
+    worker: 'w1',
+    text: `event ${seq}`,
+    tags: [],
+    envEpoch: epoch,
+  })
+
+  try {
+    // 1) 崩溃窗口 A：Env#2 事件已落盘，meta 仍停在 Env#1 的已完成回执
+    let store = await makeStore({
+      meta: { version: 2, goal: 'g', status: 'active', envEpoch: 1, expectedFlags: 1, verificationMode: 'external' },
+      events: [baseEvent(1, 2)],
+      verdicts: [
+        { ts: new Date().toISOString(), type: 'claim_verdict', envEpoch: 1, flag: 'FLAG{a}', accepted: true, verifiedCount: 1, expectedCount: 1 },
+        { ts: new Date().toISOString(), type: 'campaign_status', envEpoch: 1, status: 'completed', verifiedCount: 1, expectedCount: 1 },
+      ],
+    })
+    let r = evaluateCampaignClosure(store.root, { requireExternalAuthority: true })
+    assert.equal(r.envEpoch, 2, '事件里的更高纪元必须被采纳')
+    assert.equal(r.status, 'active')
+    assert.equal(r.closed, false, '旧纪元的 completed 绝不能沿用到新纪元')
+
+    // 2) 崩溃窗口 B：meta 仍是 Env#1 的 blocked，但 Env#2 事件已落盘
+    store = await makeStore({
+      meta: { version: 2, goal: 'g', status: 'blocked', blockedReason: 'old', envEpoch: 1, verificationMode: 'external' },
+      events: [baseEvent(1, 2)],
+      verdicts: [],
+    })
+    r = evaluateCampaignClosure(store.root, { requireExternalAuthority: true })
+    assert.equal(r.envEpoch, 2)
+    assert.equal(r.status, 'active')
+    assert.equal(r.closed, false, '旧纪元的 blocked 绝不能沿用到新纪元')
+
+    // 3) blocked 被外部 campaign_status(active) 重新打开
+    store = await makeStore({
+      meta: { version: 2, goal: 'g', status: 'blocked', blockedReason: 'old', envEpoch: 1, verificationMode: 'external' },
+      events: [baseEvent(1, 1)],
+      verdicts: [{ ts: new Date().toISOString(), type: 'campaign_status', envEpoch: 1, status: 'active' }],
+    })
+    r = evaluateCampaignClosure(store.root, { requireExternalAuthority: true })
+    assert.equal(r.status, 'active')
+    assert.equal(r.closed, false)
+
+    // 4) 本地自宣 completed、无任何回执：外部权威模式下不算数
+    store = await makeStore({
+      meta: { version: 2, goal: 'g', status: 'completed', envEpoch: 1, expectedFlags: 1, verificationMode: 'self' },
+      events: [baseEvent(1, 1)],
+      verdicts: [],
+    })
+    r = evaluateCampaignClosure(store.root, { requireExternalAuthority: true })
+    assert.equal(r.status, 'active')
+    assert.equal(r.closed, false, '本地自封胜利绝不能被外部权威模式接受')
+
+    // 5) 驳回(verifiedCount=0) → 改判 accepted(不带 verifiedCount)：必须能收口
+    store = await makeStore({
+      meta: { version: 2, goal: 'g', status: 'active', envEpoch: 1, expectedFlags: 1, verificationMode: 'external' },
+      events: [baseEvent(1, 1)],
+      verdicts: [
+        { ts: new Date().toISOString(), type: 'claim_verdict', envEpoch: 1, flag: 'FLAG{a}', accepted: false, verifiedCount: 0, expectedCount: 1 },
+        { ts: new Date().toISOString(), type: 'claim_verdict', envEpoch: 1, flag: 'FLAG{a}', accepted: true },
+      ],
+    })
+    r = evaluateCampaignClosure(store.root, { requireExternalAuthority: true })
+    assert.equal(r.status, 'completed')
+    assert.equal(r.closed, true)
+
+    // 6) 传工作区根目录与传 .lcl 目录结果一致
+    const viaWorkspace = evaluateCampaignClosure(dir, { requireExternalAuthority: true })
+    const viaStore = evaluateCampaignClosure(store.root, { requireExternalAuthority: true })
+    assert.deepEqual(viaWorkspace, viaStore)
+
+    // 7) 无 meta 时安全返回
+    const empty = mkdtempSync(path.join(os.tmpdir(), 'lcl-closure-empty-'))
+    try {
+      assert.deepEqual(evaluateCampaignClosure(empty), {
+        exists: false,
+        closed: false,
+        status: 'active',
+        envEpoch: 1,
+        verifiedCount: 0,
+      })
+    } finally {
+      rmSync(empty, { recursive: true, force: true })
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

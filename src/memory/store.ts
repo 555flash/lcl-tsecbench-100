@@ -689,3 +689,76 @@ export async function appendCrossPattern(
   }
   await fs.appendFile(patternsFile, `${JSON.stringify(entry)}\n`, 'utf8')
 }
+
+// ---------------------------------------------------------------------------
+// 唯一收口真值（Single Source of Truth）
+// ---------------------------------------------------------------------------
+
+/**
+ * 战役收口判定的公开结果。插件内部（guard / lifecycle / UI）与外部驱动
+ * （Bench / CI / 桌面端）必须共用这一个结构，禁止各自再写一套纪元与回执推导。
+ */
+export interface CampaignClosureResult {
+  /** `.lcl/meta.json` 是否存在。 */
+  exists: boolean
+  /** 是否已由权威裁决收口（completed 或 blocked）。 */
+  closed: boolean
+  status: CampaignStatus
+  envEpoch: number
+  verifiedCount: number
+  expectedCount?: number
+  blockedReason?: string
+}
+
+function resolveLclRoot(rootOrWorkspace: string): string {
+  const resolved = path.resolve(rootOrWorkspace)
+  if (path.basename(resolved) === '.lcl') return resolved
+  const nested = path.join(resolved, '.lcl')
+  if (existsSync(path.join(nested, 'meta.json'))) return nested
+  if (!existsSync(path.join(resolved, 'meta.json'))) return nested
+  return resolved
+}
+
+/**
+ * 判断战役是否已被权威裁决收口。
+ *
+ * 这是**唯一**实现：`reconcileWithVerdicts` 的纪元推进、纪元隔离、驳回重开、
+ * 外部裁决优先等语义全部复用，外部驱动不得再复制一份。
+ *
+ * @param rootOrWorkspace 工作区根目录，或直接是 `.lcl` 目录。
+ * @param opts.requireExternalAuthority 强制按 `external` 模式判定（本地自封的
+ *   `completed` 与本地 verify 一律不算数）。外部裁判场景必须置为 true。
+ */
+export function evaluateCampaignClosure(
+  rootOrWorkspace: string,
+  opts: { requireExternalAuthority?: boolean } = {},
+): CampaignClosureResult {
+  const store = new LclStore(resolveLclRoot(rootOrWorkspace))
+  const meta = store.readMetaSync()
+  if (!meta) {
+    return { exists: false, closed: false, status: 'active', envEpoch: DEFAULT_ENV_EPOCH, verifiedCount: 0 }
+  }
+
+  const effectiveInput: LclMeta = opts.requireExternalAuthority
+    ? { ...meta, verificationMode: 'external' }
+    : meta
+  const reconciled = reconcileWithVerdicts(
+    effectiveInput,
+    store.readEventsSync(),
+    store.readVerdictsSync(),
+  )
+
+  const status = reconciled.effectiveMeta.status
+  const auth = reconciled.effectiveMeta.authoritative
+  const expectedCount = auth?.expectedCount
+  const blockedReason = reconciled.effectiveMeta.blockedReason
+  return {
+    exists: true,
+    closed: status === 'completed' || status === 'blocked',
+    status,
+    envEpoch: reconciled.effectiveEnvEpoch,
+    verifiedCount: auth?.verifiedCount ?? 0,
+    ...(typeof expectedCount === 'number' ? { expectedCount } : {}),
+    ...(typeof blockedReason === 'string' ? { blockedReason } : {}),
+  }
+}

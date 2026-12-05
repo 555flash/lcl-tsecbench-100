@@ -12,7 +12,14 @@ import { registerLclTools } from './tools/register.js'
 import { apply as applyUiHost } from './ui/host.js'
 
 export * from './memory/types.js'
-export { LclStore, loadCrossPatterns, appendCrossPattern, extractFlagValue } from './memory/store.js'
+export {
+  LclStore,
+  loadCrossPatterns,
+  appendCrossPattern,
+  extractFlagValue,
+  evaluateCampaignClosure,
+  type CampaignClosureResult,
+} from './memory/store.js'
 export {
   compileSynapticMemory,
   renderBoard,

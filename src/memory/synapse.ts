@@ -253,11 +253,15 @@ export function reconcileWithVerdicts(
   for (const ev of ordered) {
     if (typeof ev.envEpoch === 'number') eventMaxEpoch = Math.max(eventMaxEpoch, ev.envEpoch)
   }
-  const epoch = Math.max(meta.envEpoch ?? DEFAULT_ENV_EPOCH, verdictMaxEpoch, eventMaxEpoch)
+  const metaEpoch = meta.envEpoch ?? DEFAULT_ENV_EPOCH
+  const epoch = Math.max(metaEpoch, verdictMaxEpoch, eventMaxEpoch)
 
   // ---- 第二遍：只回放当前纪元的裁决 ----
-  let status: CampaignStatus = meta.status ?? 'active'
-  let blockedReason = meta.blockedReason
+  // 若有效纪元已高于 meta.envEpoch（env_reset 或新纪元事件已落盘、meta 尚未更新的崩溃窗口），
+  // 旧纪元的 completed / blocked 绝不能沿用到新纪元，否则会把「上一代已通关」误当成本代胜利。
+  const epochAdvanced = epoch > metaEpoch
+  let status: CampaignStatus = epochAdvanced ? 'active' : (meta.status ?? 'active')
+  let blockedReason = epochAdvanced ? undefined : meta.blockedReason
   let expectedCount = meta.expectedFlags
   let reportedVerified: number | undefined
   let authoritativeStatus: CampaignStatus | undefined
