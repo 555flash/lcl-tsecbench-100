@@ -542,10 +542,22 @@
             h('span', {
               className: 'lcl-tag',
               style: {
-                borderColor: nucleus.status === 'completed' ? 'var(--sap-amber)' : 'var(--sap-teal)',
-                color: nucleus.status === 'completed' ? 'var(--sap-amber)' : 'var(--sap-teal)',
+                borderColor: nucleus.status === 'completed'
+                  ? 'var(--sap-amber)'
+                  : nucleus.status === 'blocked'
+                    ? '#F46A4E'
+                    : 'var(--sap-teal)',
+                color: nucleus.status === 'completed'
+                  ? 'var(--sap-amber)'
+                  : nucleus.status === 'blocked'
+                    ? '#F46A4E'
+                    : 'var(--sap-teal)',
               },
-            }, nucleus.status === 'completed' ? '● 已硬刹车收口' : (nucleus.autonomous ? '● 无人值守续航' : '● 交互模式'))),
+            }, nucleus.status === 'completed'
+              ? '● 已硬刹车收口'
+              : nucleus.status === 'blocked'
+                ? '● 已封锁 (blocked)'
+                : (nucleus.autonomous ? '● 无人值守续航' : '● 交互模式'))),
           h('div', { className: 'sap-row', style: { gap: 8, flexShrink: 0 } },
             h(SegmentedControl, {
               value: viewMode,
@@ -567,6 +579,13 @@
                   ),
                 }, nucleus.autonomous ? '无人值守: 开' : '无人值守: 关')
               : null,
+            h('button', {
+              type: 'button',
+              className: 'sap-btn sm',
+              disabled: busy,
+              title: `切换到环境纪元 Env#${(nucleus.envEpoch ?? 1) + 1}（旧 Flag 失效，凭据与原语保留）`,
+              onClick: () => void runSeaAction({ action: 'env_reset' }, '已切换到新环境纪元'),
+            }, '切新环境纪元'),
             nucleus.status === 'active'
               ? h('button', {
                   type: 'button',
@@ -579,7 +598,7 @@
                   className: 'sap-btn sm primary',
                   disabled: busy,
                   onClick: () => void runSeaAction({ action: 'reopen' }, '已重新激活生命之海'),
-                }, '重新激活'),
+                }, nucleus.status === 'blocked' ? '解除封锁' : '重新激活'),
             h('button', {
               type: 'button',
               className: 'sap-btn sm',
@@ -602,7 +621,7 @@
           h('span', { className: 'lcl-metric-dot', style: { background: item.dot } }),
           item.label)),
           h('span', { style: { marginLeft: 'auto', fontSize: 11.5, color: 'var(--sap-muted)', fontFamily: 'ui-monospace, monospace' } },
-            `FLAG ${counts.flags ?? 0}${counts.expectedFlags ? `/${counts.expectedFlags}` : ''}  ·  EPOCH #${nucleus.epoch ?? 0}  ·  EVENTS ${counts.events ?? 0}  ·  ${fmtSec(nucleus.elapsedSec)}`)),
+            `ENV #${nucleus.envEpoch ?? 1}  ·  验收 ${nucleus.verifiedCount ?? 0}${counts.expectedFlags ? `/${counts.expectedFlags}` : ''}  ·  反证 ${nucleus.refuteBudget ? `${nucleus.refuteBudget.usedInEpoch}/${nucleus.refuteBudget.perEpochLimit}` : '0/6'}  ·  EVENTS ${counts.events ?? 0}  ·  ${fmtSec(nucleus.elapsedSec)}`)),
 
         // 3. Main Body: Synaptic Neural Sea Canvas + Lossless Inspector Drawer
         viewMode === 'markdown'
@@ -725,7 +744,7 @@
                 h('text', { x: 0, y: -12, textAnchor: 'middle', fontSize: 11, fontWeight: 700, letterSpacing: '0.14em', fill: isLight ? '#0E8F6B' : '#24E0B5', fontFamily: 'ui-monospace, monospace' }, 'LCL NUCLEUS'),
                 h('text', { x: 0, y: 5, textAnchor: 'middle', fontSize: 10.5, fontWeight: 600, fill: 'var(--sap-ink)' }, clip(sea.label, 14)),
                 h('text', { x: 0, y: 21, textAnchor: 'middle', fontSize: 9.5, fill: 'var(--sap-muted)', fontFamily: 'ui-monospace, monospace' },
-                  `FLAG ${counts.flags ?? 0}${counts.expectedFlags ? `/${counts.expectedFlags}` : ''} · E#${nucleus.epoch ?? 0}`)),
+                  `验收 ${nucleus.verifiedCount ?? 0}${counts.expectedFlags ? `/${counts.expectedFlags}` : ''} · ENV#${nucleus.envEpoch ?? 1} · E${nucleus.epoch ?? 0}`)),
 
                 // Living Section Neurons + Refuter Satellites + Orbiting 3-State Workers
                 visibleNeurons.map((n) => {
@@ -971,17 +990,113 @@
                             h('div', { style: { fontSize: 12, lineHeight: 1.5 } }, nucleus.goal),
                             nucleus.scope
                               ? h('div', { className: 'sap-muted', style: { fontSize: 11 } }, `授权范围: ${nucleus.scope}`)
+                              : null,
+                            nucleus.targetHint
+                              ? h('div', { className: 'sap-muted', style: { fontSize: 11 } }, `目标线索: ${nucleus.targetHint}`)
+                              : null,
+                            h('div', { className: 'sap-muted', style: { fontSize: 11, fontFamily: 'ui-monospace, monospace' } },
+                              `Env#${nucleus.envEpoch ?? 1} · ${nucleus.verificationMode === 'external' ? '外部裁判' : '独立验收'} · 反证 ${nucleus.refuteBudget ? `${nucleus.refuteBudget.usedInEpoch}/${nucleus.refuteBudget.perEpochLimit}` : '0/6'}${nucleus.hasIndependentVerify ? ' · 已有独立复现' : ''}`),
+                            nucleus.status === 'blocked'
+                              ? h('div', {
+                                  style: {
+                                    marginTop: 8,
+                                    padding: '8px 10px',
+                                    borderLeft: '3px solid #F46A4E',
+                                    background: 'rgba(244,106,78,0.10)',
+                                    borderRadius: 4,
+                                  },
+                                },
+                                h('div', { style: { fontSize: 12, fontWeight: 700, color: '#F46A4E', marginBottom: 4 } }, '🚫 战役已封锁'),
+                                h('div', { style: { fontSize: 11.5, lineHeight: 1.5 } }, nucleus.blockedReason || '目标在当前环境不可达'),
+                                h('button', {
+                                  type: 'button',
+                                  className: 'sap-btn sm primary',
+                                  style: { marginTop: 6 },
+                                  disabled: busy,
+                                  onClick: () => void runSeaAction({ action: 'reopen' }, '已解除封锁并续跑'),
+                                }, '解除封锁并续跑'))
+                              : null,
+                            nucleus.priorEpochSummary
+                              ? h('div', { className: 'sap-muted', style: { fontSize: 10.5, marginTop: 6, lineHeight: 1.5 } },
+                                  `🕰 ${nucleus.priorEpochSummary}`)
                               : null),
                           h('div', { className: 'lcl-inspector-scroll' },
-                            // Captured Flags
+                            // Deliverables & independent verification
                             h('div', null,
                               h('div', { style: { fontSize: 11, fontWeight: 700, color: 'var(--sap-teal)', marginBottom: 6 } },
-                                `🏁 已捕获 Flag (${counts.flags ?? 0}${counts.expectedFlags ? `/${counts.expectedFlags}` : ''})`),
-                              (sea.flags || []).length
-                                ? sea.flags.map((f) => h('div', { key: f.id, className: 'lcl-ev-row' },
-                                    h('div', { style: { fontFamily: 'ui-monospace, monospace', fontSize: 11.5, color: 'var(--sap-teal)', wordBreak: 'break-all' } }, f.flagValue || f.text),
-                                    h('div', { className: 'sap-muted', style: { fontSize: 11 } }, `${f.id} · ${f.worker} · ${f.flagStatus || 'recorded'}`)))
-                                : h('div', { className: 'sap-muted', style: { fontSize: 11.5 } }, '尚未捕获 Flag，干员持续推进中。')),
+                                `🏁 交付物与独立验收 (${nucleus.verifiedCount ?? 0}${counts.expectedFlags ? `/${counts.expectedFlags}` : ''})`),
+                              (sea.claims || []).length
+                                ? sea.claims.map((c) => {
+                                    const tone = c.status === 'verified'
+                                      ? '#24E0B5'
+                                      : c.status === 'rejected'
+                                        ? '#F46A4E'
+                                        : c.status === 'stale'
+                                          ? '#6E9A8E'
+                                          : '#F59E0B'
+                                    const badge = c.status === 'verified'
+                                      ? '✅ 已验收'
+                                      : c.status === 'rejected'
+                                        ? '❌ 已驳回'
+                                        : c.status === 'stale'
+                                          ? '🕰 旧纪元'
+                                          : '◻ 候选'
+                                    return h('div', { key: c.id, className: 'lcl-ev-row' },
+                                      h('div', { className: 'sap-row', style: { justifyContent: 'space-between', gap: 6, fontSize: 11 } },
+                                        h('span', { style: { fontFamily: 'ui-monospace, monospace', color: tone } },
+                                          `${c.id} [${c.section}] · ${badge} · ${c.independent ? '独立' : '自证'}`),
+                                        c.status === 'candidate' || c.status === 'rejected'
+                                          ? h('span', { style: { display: 'flex', gap: 4 } },
+                                              h('button', {
+                                                type: 'button',
+                                                className: 'sap-btn sm',
+                                                disabled: busy,
+                                                onClick: () => void runSeaAction(
+                                                  { action: 'verdict_claim', flag: c.key, accepted: true },
+                                                  `已验收 ${c.id}`,
+                                                ),
+                                              }, '验收通过'),
+                                              h('button', {
+                                                type: 'button',
+                                                className: 'sap-btn sm danger',
+                                                disabled: busy,
+                                                onClick: () => void runSeaAction(
+                                                  { action: 'verdict_claim', flag: c.key, accepted: false, reason: '人工驳回' },
+                                                  `已驳回 ${c.id}`,
+                                                ),
+                                              }, '驳回重查'))
+                                          : null),
+                                      h('div', { style: { fontFamily: 'ui-monospace, monospace', fontSize: 11.5, color: tone, wordBreak: 'break-all' } },
+                                        clip(c.key, 120)),
+                                      c.reason
+                                        ? h('div', { className: 'sap-muted', style: { fontSize: 10.5 } }, c.reason)
+                                        : null)
+                                  })
+                                : h('div', { className: 'sap-muted', style: { fontSize: 11.5 } }, '尚无交付物主张，干员持续推进中。')),
+
+                            // Surviving footholds & primitives (persist across env epochs)
+                            h('div', { style: { borderTop: '1px solid var(--sap-border)', paddingTop: 10 } },
+                              h('div', { style: { fontSize: 11, fontWeight: 700, color: '#8B5CF6', marginBottom: 6 } },
+                                `🧭 存活立足点与原语 (${(sea.primitives || []).length})`),
+                              (sea.primitives || []).length
+                                ? sea.primitives.map((p) => h('div', { key: p.id, className: 'lcl-ev-row' },
+                                    h('div', { style: { fontSize: 11, fontFamily: 'ui-monospace, monospace', color: '#8B5CF6' } },
+                                      `${p.id} [${p.section}] · Env#${p.envEpoch}`),
+                                    h('div', { style: { fontSize: 11.5 } }, clip(p.text, 140))))
+                                : h('div', { className: 'sap-muted', style: { fontSize: 11.5 } }, '尚未沉淀可复用原语。')),
+
+                            // Inconclusive (not a dead end — needs a handoff)
+                            (sea.inconclusiveDeadEnds || []).length
+                              ? h('div', { style: { borderTop: '1px solid var(--sap-border)', paddingTop: 10 } },
+                                  h('div', { style: { fontSize: 11, fontWeight: 700, color: '#F59E0B', marginBottom: 6 } },
+                                    `⏸ 未跑完可接力 (${sea.inconclusiveDeadEnds.length})`),
+                                  sea.inconclusiveDeadEnds.map((d) => h('div', { key: d.id, className: 'lcl-ev-row' },
+                                    h('div', { style: { fontSize: 11, fontFamily: 'ui-monospace, monospace', color: '#F59E0B' } }, `${d.id} [${d.section}]`),
+                                    h('div', { style: { fontSize: 11.5 } }, clip(d.text, 100)),
+                                    d.stuckAt
+                                      ? h('div', { className: 'sap-muted', style: { fontSize: 10.5 } }, `卡点: ${clip(d.stuckAt, 100)}`)
+                                      : null)))
+                              : null,
 
                             // Pending High-Value Dead-End Refutations
                             h('div', { style: { borderTop: '1px solid var(--sap-border)', paddingTop: 10 } },
@@ -1218,7 +1333,7 @@
             h('div', { className: 'sap-brand' },
               h(SapperNavIcon, { size: 18 }),
               h('span', { className: 'sap-brand-word' }, 'LCL'),
-              h('span', { className: 'sap-brand-ver' }, 'v0.1')),
+              h('span', { className: 'sap-brand-ver' }, 'v0.2')),
             h('span', { className: 'sap-topbar-sep' }),
             h('select', {
               className: 'sap-campaign-select',

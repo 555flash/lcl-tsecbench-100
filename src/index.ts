@@ -13,8 +13,23 @@ import { apply as applyUiHost } from './ui/host.js'
 
 export * from './memory/types.js'
 export { LclStore, loadCrossPatterns, appendCrossPattern, extractFlagValue } from './memory/store.js'
-export { compileSynapticMemory, renderBoard, renderStateMarkdown, extractTags, inferSection } from './memory/synapse.js'
-export { classifyDeadEnd, buildRefuterBrief, isRefuterWorkerName } from './runtime/refuter.js'
+export {
+  compileSynapticMemory,
+  renderBoard,
+  renderStateMarkdown,
+  extractTags,
+  inferSection,
+  reconcileWithVerdicts,
+  sanitizePatternText,
+  extractPatternFingerprints,
+} from './memory/synapse.js'
+export {
+  classifyDeadEnd,
+  buildRefuterBrief,
+  buildVerifierBrief,
+  isRefuterWorkerName,
+  isVerifierWorkerName,
+} from './runtime/refuter.js'
 export { createLclGuard, OverrideTracker, looksLikeActiveProbe } from './runtime/guard.js'
 export { LclLifecycleEngine, CompactionRecoveryTracker } from './runtime/lifecycle.js'
 export { LclSessionRegistry, isLclAgent, isStrictLclAgent, canonicalRoot, LCL_PRESET_ID } from './runtime/registry.js'
@@ -25,14 +40,21 @@ export const name = 'lcl-native'
 export const inject = ['tools', 'workingDirectory']
 
 function resolveConfig(pluginConfig: Record<string, any> = {}): LclConfig {
-  const globalPatternsPath = typeof pluginConfig.globalPatternsPath === 'string' && pluginConfig.globalPatternsPath.trim()
+  const rawPatterns = typeof pluginConfig.globalPatternsPath === 'string' && pluginConfig.globalPatternsPath.trim()
     ? pluginConfig.globalPatternsPath.trim()
-    : process.env.LCL_GLOBAL_PATTERNS?.trim() || path.join(process.cwd(), '.lcl-global', 'patterns.jsonl')
-  return {
+    : process.env.LCL_GLOBAL_PATTERNS?.trim()
+  // 显式关闭：'off' / 'none' / '' 均表示禁用跨题 Pattern 注入。
+  const disabled = rawPatterns === 'off' || rawPatterns === 'none' || rawPatterns === ''
+  const globalPatternsPath = disabled
+    ? undefined
+    : rawPatterns || path.join(process.cwd(), '.lcl-global', 'patterns.jsonl')
+  const base: LclConfig = {
     ...DEFAULT_LCL_CONFIG,
     ...(pluginConfig.config && typeof pluginConfig.config === 'object' ? pluginConfig.config : pluginConfig),
-    globalPatternsPath,
   }
+  if (globalPatternsPath) base.globalPatternsPath = globalPatternsPath
+  else delete base.globalPatternsPath
+  return base
 }
 
 export async function apply(ctx: any, pluginConfig: Record<string, any> = {}) {

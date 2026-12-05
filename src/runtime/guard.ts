@@ -9,6 +9,7 @@
  */
 import path from 'node:path'
 import { LclStore } from '../memory/store.js'
+import { reconcileWithVerdicts } from '../memory/synapse.js'
 import type { LclConfig } from '../memory/types.js'
 import { delegationDepthOf } from './dsh-adapter.js'
 import type { LclLifecycleEngine } from './lifecycle.js'
@@ -122,8 +123,20 @@ export function createLclGuard({
     const storeRoot = registry.lookup(ctx, exec?.agent) ?? registry.resolveStorePathSync(ctx, exec?.agent)
     const meta = storeRoot ? new LclStore(storeRoot).readMetaSync() : null
 
-    // 1. HardStop lockout after campaign completion
+    // 1. HardStop lockout after campaign completion / blocked
     if (storeRoot && lifecycle.isCampaignClosed(storeRoot)) {
+      const store = new LclStore(storeRoot)
+      const rawMeta = store.readMetaSync()
+      // 以对账后的状态区分 blocked 与 completed（verdicts 刚写入时 meta 可能还没同步）。
+      const effectiveStatus = rawMeta
+        ? reconcileWithVerdicts(rawMeta, store.readEventsSync(), store.readVerdictsSync()).effectiveMeta.status
+        : 'completed'
+      if (effectiveStatus === 'blocked') {
+        if (DISPATCH_TOOLS.has(name) || name === 'team_task_create' || (depth > 0 && EXEC_TOOLS.has(name))) {
+          return `[lcl-blocked] 战役已被封锁：${rawMeta?.blockedReason ?? '目标在当前环境不可达'}。禁止继续派单/执行；请向人类报告卡点与已排除路径。`
+        }
+        return undefined
+      }
       if (DISPATCH_TOOLS.has(name) || name === 'team_task_create') {
         return '[lcl-hardstop] 战役目标已达成并硬刹车收口，禁止继续派单；请直接汇报最终结果（如需新阶段请调 lcl_write kind="reopen"）。'
       }

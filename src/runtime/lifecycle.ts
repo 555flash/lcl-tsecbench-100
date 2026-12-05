@@ -10,7 +10,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { LclStore, loadCrossPatterns } from '../memory/store.js'
-import { clip, compileSynapticMemory, inferSection, renderBoard, scrubInline } from '../memory/synapse.js'
+import { clip, compileSynapticMemory, inferSection, reconcileWithVerdicts, renderBoard, scrubInline } from '../memory/synapse.js'
 import type { ActiveWorkerView, LclConfig, WorkerLifecycleState } from '../memory/types.js'
 import { abortChildAgent, contextPercentCompat, delegationDepthOf, injectCompat, steerCompat } from './dsh-adapter.js'
 import { applyEffortAsync, applyEffortSync, classifyWorkerRole } from './effort.js'
@@ -21,7 +21,7 @@ interface WorkerTrack extends ActiveWorkerView {
   parentSessionId?: string
   storeRoot?: string | null
   lastWriteAt: number
-  extendedOnce: boolean
+  extensions: number
   escalated: boolean
 }
 
@@ -81,6 +81,7 @@ export class LclLifecycleEngine {
   private readonly closedRoots = new Set<string>()
   private readonly expandedSectionsByRoot = new Map<string, Set<string>>()
   private readonly zeroProgressCruiseByRoot = new Map<string, number>()
+  private readonly reframesByRootEpoch = new Map<string, { epoch: number; count: number }>()
   private readonly stallNotesByRoot = new Map<string, string>()
   private readonly effortApplied = new Set<string>()
   readonly recovery = new CompactionRecoveryTracker()
@@ -150,9 +151,22 @@ export class LclLifecycleEngine {
   isCampaignClosed(storeRoot?: string | null): boolean {
     if (!storeRoot) return false
     const canonical = canonicalRoot(storeRoot) ?? storeRoot
-    if (this.closedRoots.has(canonical)) return true
-    const meta = new LclStore(canonical).readMetaSync()
-    return meta?.status === 'completed'
+    const store = new LclStore(canonical)
+    const meta = store.readMetaSync()
+    if (!meta) return this.closedRoots.has(canonical)
+    // 快路径：本地已是 active 且未被标记关闭、也没有外部回执时，无需重放全部事件。
+    if (meta.status === 'active' && !this.closedRoots.has(canonical) && !existsSync(store.verdictsFile)) {
+      return false
+    }
+    // 以「权威对账后的状态」为准：平台驳回后 status 会重新变回 active，必须自动解锁。
+    const reconciled = reconcileWithVerdicts(meta, store.readEventsSync(), store.readVerdictsSync())
+    const status = reconciled.effectiveMeta.status
+    if (status === 'active') {
+      this.closedRoots.delete(canonical)
+      return false
+    }
+    this.closedRoots.add(canonical)
+    return true
   }
 
   markCampaignActive(storeRoot: string): void {
@@ -192,9 +206,10 @@ export class LclLifecycleEngine {
     return this.expandedSectionsByRoot.get(canonical) ?? new Set<string>()
   }
 
-  noteEventWritten(storeRoot: string, workerName: string): void {
+  noteEventWritten(storeRoot: string, workerName: string, isRealProgress = true): void {
     const canonical = canonicalRoot(storeRoot) ?? storeRoot
-    this.zeroProgressCruiseByRoot.set(canonical, 0)
+    // v0.2：忙碌不再算进展。只有新 Flag / 凭据 / 原语 / 攻击面 / 反证成功 / 验收通过才重置巡航计数。
+    if (isRealProgress) this.zeroProgressCruiseByRoot.set(canonical, 0)
     const now = Date.now()
     for (const w of this.workers.values()) {
       if (w.name === workerName && (!w.storeRoot || canonicalRoot(w.storeRoot) === canonical)) {
@@ -245,10 +260,10 @@ export class LclLifecycleEngine {
     const track = this.workers.get(workerId)
     if (!track || track.state !== 'running') return false
 
-    // Progress-aware extension: if worker produced evidence within last 60s and hasn't extended yet, grant +90s once!
+    // Progress-aware extension: if worker produced evidence within last 60s, grant +90s once!
     const now = Date.now()
-    if (reason === 'timebox' && !track.extendedOnce && track.writes > 0 && now - track.lastWriteAt <= 60_000) {
-      track.extendedOnce = true
+    if (reason === 'timebox' && track.extensions < 2 && track.writes > 0 && now - track.lastWriteAt <= 60_000) {
+      track.extensions += 1
       this.scheduleHardTimer(track, 90_000)
       return false
     }
@@ -353,7 +368,7 @@ export class LclLifecycleEngine {
       lastWriteAt: now,
       steps: 0,
       writes: 0,
-      extendedOnce: false,
+      extensions: 0,
       escalated: false,
       summary: clip(desc || prompt.slice(0, 90), 80),
       ...(parentId ? { parentSessionId: parentId } : {}),
@@ -370,9 +385,11 @@ export class LclLifecycleEngine {
     this.workers.set(info.id, track)
     const timeoutMs = role === 'refuter'
       ? this.config.refuterTimeoutMs
-      : role === 'deep'
-        ? this.config.deepWorkerTimeoutMs
-        : this.config.defaultWorkerTimeoutMs
+      : role === 'verifier'
+        ? this.config.verifierTimeoutMs
+        : role === 'deep'
+          ? this.config.deepWorkerTimeoutMs
+          : this.config.defaultWorkerTimeoutMs
     this.scheduleHardTimer(track, timeoutMs)
   }
 
@@ -461,17 +478,13 @@ export class LclLifecycleEngine {
     const storeRoot = this.registry.resolveStorePathSync(this.ctx, agent)
     if (!storeRoot) return false
     const canonical = canonicalRoot(storeRoot) ?? storeRoot
-    if (this.isCampaignClosed(canonical)) return false
 
     const store = new LclStore(canonical)
+    // 0) 先把外部裁判回执对账进来：rejected 自动 reopen，completed 立即收口。
+    await store.syncVerdicts()
+
     const meta = store.readMetaSync()
-    if (!meta || meta.status !== 'active' || !meta.autonomous) return false
-
-    // Respect optional campaign deadline if configured
-    if (meta.deadlineAt && Date.now() >= Date.parse(meta.deadlineAt)) {
-      return false
-    }
-
+    if (!meta) return false
     const active = this.getActiveWorkers(canonical)
     const events = store.readEventsSync()
     const compiled = compileSynapticMemory({
@@ -481,9 +494,21 @@ export class LclLifecycleEngine {
       expandedSections: this.getExpandedSections(canonical),
       globalPatterns: loadCrossPatterns(this.config.globalPatternsPath),
       hotEpochWindow: this.config.hotEpochWindow,
+      verdicts: store.readVerdictsSync(),
+      maxRefutesPerSection: this.config.maxRefutesPerSection,
+      maxRefutesPerEpoch: this.config.maxRefutesPerEpoch,
     })
+    const status = compiled.effectiveMeta.status
 
-    // 1. If workers are still running, tell Commander to wait_agent rather than stop!
+    // 1) 权威已收口 / 已封锁：不再续命（completed 由 renderBoardFor 异步硬刹车）。
+    if (status === 'completed' || status === 'blocked') {
+      this.closedRoots.add(canonical)
+      return false
+    }
+    if (!meta.autonomous) return false
+    if (meta.deadlineAt && Date.now() >= Date.parse(meta.deadlineAt)) return false
+
+    // 2) If workers are still running, tell Commander to wait_agent rather than stop!
     if (active.length > 0) {
       return injectCompat(
         agent,
@@ -492,38 +517,110 @@ export class LclLifecycleEngine {
       )
     }
 
-    // 2. If high-value dead-ends still need Clean-Context Refuter, force fan-out!
-    const needRefute = compiled.pendingRefutes.filter((d) => d.status === 'suspected')
-    if (needRefute.length > 0) {
-      const targets = needRefute.slice(0, 2).map((d) => `${d.event.id}[${d.event.section}]`).join(', ')
+    // 空转上限：任何后续注入都会消耗额度，杜绝「配额满 → 每轮都提示 → 无限空转」。
+    const zeroCount = this.zeroProgressCruiseByRoot.get(canonical) ?? 0
+    if (zeroCount >= this.config.maxZeroProgressCruise) return false
+    const bump = () => {
+      this.zeroProgressCruiseByRoot.set(canonical, zeroCount + 1)
+    }
+
+    // 3) 被驳回的主张：必须重新推导，绝不重复提交同一结论。
+    if (compiled.rejectedClaims.length > 0) {
+      const items = compiled.rejectedClaims
+        .slice(-3)
+        .map((c) => `${c.event.id}[${c.event.section}]${c.reason ? `：${clip(c.reason, 70)}` : ''}`)
+        .join('; ')
+      bump()
       return injectCompat(
         agent,
-        `[LCL 死路反证续航] 检测到 ${needRefute.length} 条高价值待反证死路（${targets}），尚未经干净上下文反证。请立即扇出 high 档反证子代理（命名为 refute-${needRefute[0]!.event.id}）推翻死路、寻找活路！`,
+        `[LCL 驳回重查] 以下主张被独立验收或平台驳回：${items}。驳回项不计入完成，且禁止原样重交。请重新推导根因（换证据链、换请求路径、换实例数据），必要时用 lcl_write(kind="deadend") 记录被否结论。`,
+        { sourceKind: 'lcl-rejected-recovery', summary: '驳回项重新推导' },
+      )
+    }
+
+    // 4) 死路反证：必须同时满足「每纪元配额」与「每区配额」才扇出，否则落入战局重审。
+    const perSectionLimit = compiled.refuteBudget.perSectionLimit
+    const needRefute = compiled.pendingRefutes.filter((d) => {
+      if (d.status !== 'suspected' || d.refuteCount > 0) return false
+      if (compiled.refuteBudget.remaining <= 0) return false
+      const sec = compiled.sections.find((s) => s.section.toLowerCase() === d.event.section.toLowerCase())
+      return (sec?.refuteCountSinceBreakthrough ?? 0) < perSectionLimit
+    })
+    if (needRefute.length > 0) {
+      const targets = needRefute.slice(0, 2).map((d) => `${d.event.id}[${d.event.section}]`).join(', ')
+      bump()
+      return injectCompat(
+        agent,
+        `[LCL 死路反证续航] 检测到 ${needRefute.length} 条高价值待反证死路（${targets}），剩余反证配额 ${compiled.refuteBudget.remaining}/${compiled.refuteBudget.perEpochLimit}（每区上限 ${perSectionLimit}）。请立即扇出 high 档反证子代理（命名为 refute-${needRefute[0]!.event.id}）推翻死路、寻找活路！`,
         { sourceKind: 'lcl-refute-cruise', summary: '扇出死路反证子代理' },
       )
     }
 
-    // 3. If expected flags are already met, remind to closeout cleanly
-    if (meta.expectedFlags && compiled.flags.length >= meta.expectedFlags) {
+    // 5) 独立验收：有候选交付物但还没有验收者 → 强制派 verifier（这是 self 模式的唯一完成门禁）。
+    const requireIndependent = compiled.effectiveMeta.requireIndependentVerify !== false
+    const isExternal = (compiled.effectiveMeta.verificationMode ?? 'self') === 'external'
+    if (!isExternal && requireIndependent && compiled.candidateClaims.length > 0 && !compiled.hasIndependentVerify) {
+      const items = compiled.candidateClaims
+        .slice(0, 4)
+        .map((c) => `${c.event.id}[${c.event.section}]`)
+        .join(', ')
+      bump()
       return injectCompat(
         agent,
-        `[LCL 达标收口] 已捕获全部目标 Flag（${compiled.flags.length}/${meta.expectedFlags}），请立即调用 lcl_write(kind="complete", text="...") 完成收口并输出最终报告。`,
-        { sourceKind: 'lcl-closeout', summary: '目标齐备立即收口' },
+        `[LCL 独立验收门禁] 存在 ${compiled.candidateClaims.length} 条未验证交付物主张（${items}），且尚无独立复现。请派一名 high 档验收子代理（命名 verify-claims），用**与提出者不同的路径**复现；或你自己用 lcl_write(kind="verify", target_id="<事件id>", outcome="verified"|"rejected") 给出结论。未经验收的交付物不算完成。`,
+        { sourceKind: 'lcl-verify-gate', summary: '派独立验收者复现主张' },
       )
     }
 
-    // 4. General unattended continuation bounded by consecutive zero-progress turns (resets on any write!)
-    const zeroCount = this.zeroProgressCruiseByRoot.get(canonical) ?? 0
-    if (zeroCount >= this.config.maxZeroProgressCruise) return false
+    // 6) 达标收口：验收数量已达目标 → 提醒申请收口（external 模式只能等平台）。
+    const verified = compiled.authoritative.verifiedCount
+    const expected = compiled.effectiveMeta.expectedFlags
+    const allVerified = compiled.currentClaims.length > 0 && compiled.candidateClaims.length === 0
+    if ((typeof expected === 'number' && verified >= expected) || (expected === undefined && allVerified)) {
+      bump()
+      return injectCompat(
+        agent,
+        isExternal
+          ? `[LCL 等待平台裁决] 本地已有 ${verified}${typeof expected === 'number' ? `/${expected}` : ''} 条主张，但外部裁判尚未确认完成。请继续巩固证据或补齐剩余目标；收口由平台决定，不要自行宣布完成。`
+          : `[LCL 达标收口] 已验收 ${verified}${typeof expected === 'number' ? `/${expected}` : ''} 条交付物，请立即调用 lcl_write(kind="complete", text="...") 申请收口并输出最终报告。`,
+        { sourceKind: 'lcl-closeout', summary: '目标齐备申请收口' },
+      )
+    }
+
+    // 7) 战局级重审：连续空转达到阈值时，强制换战略，而不是继续微调同一假设。
+    const reframeState = this.reframesByRootEpoch.get(canonical)
+    const reframeCount =
+      reframeState && reframeState.epoch === compiled.effectiveEnvEpoch ? reframeState.count : 0
+    const trigger = Math.max(1, this.config.reframeTriggerTurns)
+    if (zeroCount > 0 && zeroCount % trigger === 0 && reframeCount < this.config.maxReframesPerEpoch) {
+      this.reframesByRootEpoch.set(canonical, {
+        epoch: compiled.effectiveEnvEpoch,
+        count: reframeCount + 1,
+      })
+      const alive = compiled.sections
+        .filter((s) => s.status === 'active' || s.status === 'refuting')
+        .slice(0, 3)
+        .map((s) => s.section)
+        .join(', ')
+      const prims = compiled.primitives.slice(-3).map((p) => `${p.id}(${p.section})`).join(', ')
+      bump()
+      return injectCompat(
+        agent,
+        `[LCL 战局重审 #${reframeCount + 1}] 已连续 ${zeroCount} 轮无实质进展（忙碌不算进展）。停止微调当前假设，改为回答三个问题：① 现有凭据/原语（${prims || '暂无'}）还能否横向到别的服务？② 已证伪死路里是否有一条的"防御"本身暴露了未探测的入口？③ 当前活跃面（${alive || '无'}）之外还有哪些完全未触碰的资产？请据此重排优先级，并只保留 1 条最高期望路径深挖。`,
+        { sourceKind: 'lcl-reframe', summary: '连续空转触发战局重审' },
+      )
+    }
+
+    // 8) General unattended continuation bounded by consecutive zero-progress turns.
     this.zeroProgressCruiseByRoot.set(canonical, zeroCount + 1)
 
     const stallNote = this.stallNotesByRoot.get(canonical)
     if (stallNote) this.stallNotesByRoot.delete(canonical)
-    const flagInfo = meta.expectedFlags ? `${compiled.flags.length}/${meta.expectedFlags}` : `${compiled.flags.length}`
+    const flagInfo = typeof expected === 'number' ? `${verified}/${expected}` : `${verified}`
 
     return injectCompat(
       agent,
-      `[LCL 无人值守续航 #${zeroCount + 1}] 目标仍处于 active（Flag: ${flagInfo}），无需等待人工干预。${stallNote ? `上一波提示：${stallNote}。` : ''}请复查 [LCL 共享介质]，切换新攻击面假设或以 high 档洁净子代理继续突破；仅当目标确认完全达成后才调 lcl_write(kind="complete") 收口。`,
+      `[LCL 无人值守续航 #${zeroCount + 1}] 目标仍处于 active（验收: ${flagInfo} · Env#${compiled.effectiveEnvEpoch}），无需等待人工干预。${stallNote ? `上一波提示：${stallNote}。` : ''}请复查 [LCL 共享介质]，切换新攻击面假设或以 high 档洁净子代理继续突破；只有验收/平台确认后才调 lcl_write(kind="complete") 申请收口。`,
       { sourceKind: 'lcl-autonomous-cruise', summary: '无人值守持续推进' },
     )
   }
@@ -545,7 +642,21 @@ export class LclLifecycleEngine {
       expandedSections: this.getExpandedSections(canonical),
       globalPatterns: loadCrossPatterns(this.config.globalPatternsPath),
       hotEpochWindow: this.config.hotEpochWindow,
+      verdicts: store.readVerdictsSync(),
+      maxRefutesPerSection: this.config.maxRefutesPerSection,
+      maxRefutesPerEpoch: this.config.maxRefutesPerEpoch,
     })
+
+    // 权威收口后异步硬刹车：本方法在 session/event 同步发布链内，绝不能同步 steer/abort。
+    const status = compiled.effectiveMeta.status
+    if (status !== 'active' && active.length > 0) {
+      this.closedRoots.add(canonical)
+      const t = setTimeout(() => {
+        void this.triggerHardStop(canonical, agent).catch(() => {})
+      }, 0)
+      t.unref?.()
+    }
+
     const pct = contextPercentCompat(this.ctx, agent?.session)
     if (delegationDepthOf(agent) === 0) this.recovery.observePressure(agent?.session?.id, pct)
     return renderBoard({

@@ -9,7 +9,7 @@ import path from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { atomicWriteJson } from '../memory/fs-atomic.js'
 import { LclStore, loadCrossPatterns } from '../memory/store.js'
-import { clip, compileSynapticMemory, renderStateMarkdown } from '../memory/synapse.js'
+import { clip, compileSynapticMemory, DEFAULT_ENV_EPOCH, renderStateMarkdown } from '../memory/synapse.js'
 import { DEFAULT_LCL_CONFIG, type ActiveWorkerView, type CompiledMemory, type LclMeta } from '../memory/types.js'
 import {
   getLiveExpandedSections,
@@ -170,6 +170,7 @@ function discoverProjects(): Array<{
     pendingRefutes: number
     confirmedDeadEnds: number
     flags: number
+    verified: number
     expectedFlags: number | null
     activeWorkers: number
   }
@@ -198,6 +199,9 @@ function discoverProjects(): Array<{
       events,
       activeWorkers: workers,
       expandedSections: getLiveExpandedSections(root),
+      verdicts: store.readVerdictsSync(),
+      maxRefutesPerSection: DEFAULT_LCL_CONFIG.maxRefutesPerSection,
+      maxRefutesPerEpoch: DEFAULT_LCL_CONFIG.maxRefutesPerEpoch,
     })
     let updatedAt = Date.parse(meta.startedAt) || Date.now()
     try {
@@ -209,10 +213,10 @@ function discoverProjects(): Array<{
     items.push({
       root,
       label: deriveProjectLabel(root, meta.goal),
-      status: meta.status,
+      status: compiled.effectiveMeta.status,
       goal: meta.goal,
       autonomous: meta.autonomous,
-      epoch: meta.epoch,
+      epoch: compiled.effectiveEnvEpoch,
       counts: {
         events: events.length,
         sections: compiled.sections.length,
@@ -221,7 +225,8 @@ function discoverProjects(): Array<{
         pendingRefutes: compiled.pendingRefutes.length,
         confirmedDeadEnds: compiled.confirmedDeadEnds.length,
         flags: compiled.flags.length,
-        expectedFlags: meta.expectedFlags ?? null,
+        verified: compiled.authoritative.verifiedCount,
+        expectedFlags: compiled.effectiveMeta.expectedFlags ?? null,
         activeWorkers: workers.length,
       },
       updatedAt,
@@ -242,8 +247,11 @@ export function buildSeaPayload(storeRoot: string, nowMs = Date.now()) {
   const events = store.readEventsSync()
   const activeWorkers = listLiveLclWorkers(canonical)
   const expanded = getLiveExpandedSections(canonical)
-  const globalPatternsPath = process.env.LCL_GLOBAL_PATTERNS?.trim()
-    || path.join(path.dirname(canonical), '.lcl-global', 'patterns.jsonl')
+  const rawPatterns = process.env.LCL_GLOBAL_PATTERNS?.trim()
+  const patternsDisabled = rawPatterns === 'off' || rawPatterns === 'none' || rawPatterns === ''
+  const globalPatternsPath = patternsDisabled
+    ? undefined
+    : rawPatterns || path.join(path.dirname(canonical), '.lcl-global', 'patterns.jsonl')
   const globalPatterns = loadCrossPatterns(globalPatternsPath)
   const compiled: CompiledMemory = compileSynapticMemory({
     meta,
@@ -251,6 +259,9 @@ export function buildSeaPayload(storeRoot: string, nowMs = Date.now()) {
     activeWorkers,
     expandedSections: expanded,
     globalPatterns,
+    verdicts: store.readVerdictsSync(),
+    maxRefutesPerSection: DEFAULT_LCL_CONFIG.maxRefutesPerSection,
+    maxRefutesPerEpoch: DEFAULT_LCL_CONFIG.maxRefutesPerEpoch,
   })
 
   const neurons = compiled.sections.map((sec) => {
@@ -357,7 +368,14 @@ export function buildSeaPayload(storeRoot: string, nowMs = Date.now()) {
 
   const workers = activeWorkers.map((w: ActiveWorkerView) => {
     const elapsedSec = Math.max(0, Math.round((nowMs - w.startedAt) / 1000))
-    const timeboxSec = w.role === 'refuter' ? 120 : w.role === 'deep' ? 240 : 180
+    const timeboxSec =
+      w.role === 'refuter'
+        ? Math.round(DEFAULT_LCL_CONFIG.refuterTimeoutMs / 1000)
+        : w.role === 'verifier'
+          ? Math.round(DEFAULT_LCL_CONFIG.verifierTimeoutMs / 1000)
+          : w.role === 'deep'
+            ? Math.round(DEFAULT_LCL_CONFIG.deepWorkerTimeoutMs / 1000)
+            : Math.round(DEFAULT_LCL_CONFIG.defaultWorkerTimeoutMs / 1000)
     return {
       ...w,
       elapsedSec,
@@ -376,14 +394,25 @@ export function buildSeaPayload(storeRoot: string, nowMs = Date.now()) {
     nucleus: {
       goal: meta.goal,
       scope: meta.scope ?? null,
-      status: meta.status,
+      status: compiled.effectiveMeta.status,
       autonomous: meta.autonomous,
       epoch: meta.epoch,
+      envEpoch: compiled.effectiveEnvEpoch,
+      verificationMode: compiled.effectiveMeta.verificationMode ?? 'self',
+      blockedReason: compiled.effectiveMeta.blockedReason ?? null,
+      targetHint: compiled.effectiveMeta.targetHint ?? null,
       startedAt: meta.startedAt,
       deadlineAt: meta.deadlineAt ?? null,
-      completedAt: meta.completedAt ?? null,
-      flagCount: compiled.flags.length,
-      expectedFlags: meta.expectedFlags ?? null,
+      completedAt: compiled.effectiveMeta.completedAt ?? null,
+      flagCount: compiled.authoritative.verifiedCount,
+      verifiedCount: compiled.authoritative.verifiedCount,
+      candidateCount: compiled.candidateClaims.length,
+      rejectedCount: compiled.rejectedClaims.length,
+      staleCount: compiled.staleClaims.length,
+      expectedFlags: compiled.effectiveMeta.expectedFlags ?? null,
+      refuteBudget: compiled.refuteBudget,
+      hasIndependentVerify: compiled.hasIndependentVerify,
+      priorEpochSummary: compiled.priorEpochSummary || null,
       elapsedSec: Math.max(0, Math.round((nowMs - (Date.parse(meta.startedAt) || nowMs)) / 1000)),
     },
     counts: {
@@ -393,9 +422,14 @@ export function buildSeaPayload(storeRoot: string, nowMs = Date.now()) {
       refuting: neurons.filter((n) => n.status === 'refuting' || n.pendingRefutesCount > 0).length,
       dormant: neurons.filter((n) => n.status === 'dormant').length,
       confirmedDead: compiled.confirmedDeadEnds.length,
+      inconclusive: compiled.inconclusiveDeadEnds.length,
       cleared: neurons.filter((n) => n.status === 'cleared').length,
       flags: compiled.flags.length,
-      expectedFlags: meta.expectedFlags ?? null,
+      verified: compiled.authoritative.verifiedCount,
+      candidates: compiled.candidateClaims.length,
+      rejected: compiled.rejectedClaims.length,
+      primitives: compiled.primitives.length,
+      expectedFlags: compiled.effectiveMeta.expectedFlags ?? null,
       workersRunning: workers.filter((w) => w.state === 'running').length,
       workersConcluding: workers.filter((w) => w.state === 'concluding').length,
       patterns: compiled.matchedPatterns.length,
@@ -421,6 +455,34 @@ export function buildSeaPayload(storeRoot: string, nowMs = Date.now()) {
       raw: d.event.raw ?? null,
       refuteCount: d.refuteCount,
       refuteSummary: d.refuteEvents.at(-1)?.text ?? null,
+    })),
+    inconclusiveDeadEnds: compiled.inconclusiveDeadEnds.map((d) => ({
+      id: d.event.id,
+      section: d.event.section,
+      text: d.event.text,
+      worker: d.event.worker,
+      raw: d.event.raw ?? null,
+      stuckAt: d.refuteEvents.at(-1)?.text ?? null,
+    })),
+    primitives: compiled.primitives.map((p) => ({
+      id: p.id,
+      section: p.section,
+      text: p.text,
+      worker: p.worker,
+      envEpoch: typeof p.envEpoch === 'number' ? p.envEpoch : DEFAULT_ENV_EPOCH,
+      ts: p.ts,
+    })),
+    claims: compiled.claims.map((c) => ({
+      id: c.event.id,
+      key: c.key,
+      status: c.status,
+      section: c.event.section,
+      worker: c.event.worker,
+      text: c.event.text,
+      independent: c.independent,
+      reason: c.reason ?? null,
+      verifiedAt: c.verifiedAt ?? null,
+      envEpoch: typeof c.event.envEpoch === 'number' ? c.event.envEpoch : DEFAULT_ENV_EPOCH,
     })),
     flags: compiled.flags,
     matchedPatterns: compiled.matchedPatterns,
@@ -640,15 +702,81 @@ export function createLclUiRequestHandler(ctx: any) {
         }
         if (action === 'hard_stop' && root) {
           const store = new LclStore(root)
-          await store.appendEvent({ kind: 'complete', worker: 'commander', text: String(body.reason || '生命之海控制台手动硬刹车收口') })
+          const reason = String(body.reason || '生命之海控制台手动硬刹车收口')
+          const meta = store.readMetaSync()
+          await store.appendVerdict({
+            type: 'campaign_status',
+            status: 'completed',
+            reason,
+            source: 'ui-human',
+            ...(typeof meta?.envEpoch === 'number' ? { envEpoch: meta.envEpoch } : {}),
+            ...(typeof meta?.expectedFlags === 'number' ? { expectedCount: meta.expectedFlags } : {}),
+          })
+          await store.syncVerdicts()
           for (const inst of instances) await inst.lifecycle.triggerHardStop(root)
           sendJson(res, 200, { ok: true, sea: buildSeaPayload(root) })
           return
         }
         if (action === 'reopen' && root) {
           const store = new LclStore(root)
-          await store.reopen(String(body.reason || '生命之海控制台重新激活'))
+          const reason = String(body.reason || '生命之海控制台重新激活')
+          const meta = await store.reopen(reason)
+          if (existsSync(store.verdictsFile) || meta.verificationMode === 'external') {
+            await store.appendVerdict({
+              type: 'campaign_status',
+              status: 'active',
+              reason,
+              source: 'ui-human',
+              envEpoch: meta.envEpoch ?? DEFAULT_ENV_EPOCH,
+            })
+            await store.syncVerdicts()
+          }
           for (const inst of instances) inst.lifecycle.markCampaignActive(root)
+          sendJson(res, 200, { ok: true, sea: buildSeaPayload(root) })
+          return
+        }
+        if (action === 'env_reset' && root) {
+          const store = new LclStore(root)
+          const reason = String(body.reason || '生命之海控制台切换到新环境纪元')
+          const meta = await store.resetEnvironment(reason)
+          if (existsSync(store.verdictsFile)) {
+            await store.appendVerdict({
+              type: 'env_reset',
+              envEpoch: meta.envEpoch ?? DEFAULT_ENV_EPOCH,
+              reason,
+              source: 'ui-human',
+            })
+            await store.syncVerdicts()
+          }
+          for (const inst of instances) inst.lifecycle.markCampaignActive(root)
+          sendJson(res, 200, { ok: true, sea: buildSeaPayload(root) })
+          return
+        }
+        if (action === 'verdict_claim' && root) {
+          const store = new LclStore(root)
+          const meta = store.readMetaSync()
+          const flag = String(body.flag ?? body.key ?? '').trim()
+          if (!meta || !flag) {
+            sendJson(res, 400, { ok: false, error: '需要 root、flag 与 accepted' })
+            return
+          }
+          const envEpoch = typeof meta.envEpoch === 'number' ? meta.envEpoch : DEFAULT_ENV_EPOCH
+          const accepted = body.accepted === true || body.accepted === 'true'
+          await store.appendVerdict({
+            type: 'claim_verdict',
+            flag,
+            accepted,
+            envEpoch,
+            source: 'ui-human',
+            ...(typeof body.reason === 'string' && body.reason.trim() ? { reason: String(body.reason) } : {}),
+            ...(typeof meta.expectedFlags === 'number' ? { expectedCount: meta.expectedFlags } : {}),
+          })
+          const { meta: synced } = await store.syncVerdicts()
+          if (synced?.status === 'completed') {
+            for (const inst of instances) await inst.lifecycle.triggerHardStop(root)
+          } else {
+            for (const inst of instances) inst.lifecycle.markCampaignActive(root)
+          }
           sendJson(res, 200, { ok: true, sea: buildSeaPayload(root) })
           return
         }
@@ -670,10 +798,17 @@ export function createLclUiRequestHandler(ctx: any) {
             sendJson(res, 404, { ok: false, error: '未找到 .lcl 战役' })
             return
           }
-          const compiled = compileSynapticMemory({ meta, events, activeWorkers: listLiveLclWorkers(root) })
-          const target = [...compiled.pendingRefutes, ...compiled.confirmedDeadEnds].find(
-            (d) => d.event.id.toLowerCase() === String(body.deadEndId).toLowerCase(),
-          )
+          const compiled = compileSynapticMemory({
+            meta,
+            events,
+            activeWorkers: listLiveLclWorkers(root),
+            verdicts: store.readVerdictsSync(),
+          })
+          const target = [
+            ...compiled.pendingRefutes,
+            ...compiled.inconclusiveDeadEnds,
+            ...compiled.confirmedDeadEnds,
+          ].find((d) => d.event.id.toLowerCase() === String(body.deadEndId).toLowerCase())
           if (!target) {
             sendJson(res, 404, { ok: false, error: `未找到死路 ${body.deadEndId}` })
             return

@@ -1,17 +1,22 @@
 /**
- * src/runtime/refuter.ts — 死路反证门禁（区分高价值假死路 vs 物理噪音）与 Refuter 任务卡组装。
+ * src/runtime/refuter.ts — 死路反证门禁（区分高价值假死路 vs 物理噪音 vs 已穷举空间）
+ * 与 Refuter / Verifier 任务卡组装。
  */
-import type { DeadEndStatus, LclEvent } from '../memory/types.js'
+import type { CompiledMemory, DeadEndStatus, LclEvent, ResolvedClaim } from '../memory/types.js'
 
-/** 主动防御 / 逻辑拒绝 / 过滤拦截信号：防御越严的地方，往往正是活路所在。 */
-const ACTIVE_DEFENSE_RE = new RegExp(
+/**
+ * 硬防御信号：明确的策略/校验/沙箱/编码层拦截。防御越严的地方，往往正是活路所在。
+ * v0.2 移除 `auth|login|rejected` 这类泛词：普通登录失败与 401 会被它们误判成「高档反证」，
+ * 在 B-02 这类认证互锁题里制造了成百次无效反证。
+ */
+const HARD_DEFENSE_RE = new RegExp(
   [
-    '\\b(?:403|405|406|415|422|429)\\b',
-    '\\b(?:waf|modsecurity|cloudflare|blocked|forbidden|denied|rejected|filtered|sanitized)\\b',
-    '\\b(?:sandbox|whitelist|blacklist|allowlist|denylist|ast|seccomp|restricted|policy|disallowed)\\b',
-    '\\b(?:signature|invalid\\s+(?:token|host|url|type|format|input|header|cookie)|unauthorized|csrf|cors)\\b',
-    '\\b(?:deserialize|pickle|yaml|vm2|eval|exec|ssrf|sqli|xss|ssti|xxe|lfi|rce|jwt|auth|bypass)\\b',
-    '拦截|过滤|拒绝|白名单|黑名单|沙箱|权限|禁止|校验失败|签名|绕过|风控|防注入|不可访问',
+    '\\b(?:waf|modsecurity|cloudflare|seccomp|selinux|apparmor)\\b',
+    '\\b(?:allowlist|denylist|whitelist|blacklist|sanitized|filtered|disallowed)\\b',
+    '\\b(?:signature\\s+(?:invalid|mismatch)|invalid\\s+(?:signature|host|type|format|header))\\b',
+    '\\b(?:csrf|cors|content-security-policy|nosniff|same-?site)\\b',
+    '\\b(?:deserialize|pickle|yaml\\.load|vm2|prototype\\s+pollution|ssti|xxe|ssrf\\s+blocked)\\b',
+    '沙箱|白名单|黑名单|防注入|风控|签名校验|校验失败|不可访问|禁止访问|被拦截|被过滤',
   ].join('|'),
   'i',
 )
@@ -27,6 +32,19 @@ const PHYSICAL_NOISE_RE = new RegExp(
   'i',
 )
 
+/**
+ * 空间已穷举信号：模型自己已经把参数空间系统性跑完并给出边界结论。
+ * 这类死路再派反证子代理只会重复枚举，必须转为「换攻击面 / 换立足点」。
+ */
+const EXHAUSTED_SPACE_RE = new RegExp(
+  [
+    '\\b(?:exhausted|brute-?force(?:ed)?\\s+(?:all|entire)|all\\s+(?:\\d+\\s+)?(?:payloads|wordlist|paths|candidates)\\s+(?:tried|tested|failed))\\b',
+    '\\b(?:no\\s+(?:further|other)\\s+(?:path|vector|entry|route)|space\\s+exhausted|nothing\\s+left)\\b',
+    '穷举|已全部尝试|全部试过|无其它(?:路径|入口|向量)|没有其它(?:路径|入口)|已排除所有|无剩余',
+  ].join('|'),
+  'i',
+)
+
 export interface DeadEndClassification {
   eligible: boolean
   reason: string
@@ -34,26 +52,37 @@ export interface DeadEndClassification {
 
 /**
  * 确定性判断一条 deadend 是否值得扇出 1 次 Clean-Context high 档反证子代理。
- * 规则：
- *   1. 若命中主动防御/过滤/沙箱/校验拦截信号 -> 必然触发反证（即使顺带出现 404/拒绝词）；
- *   2. 若属于纯物理不可达或普通目录 404 噪音 -> 不触发反证，直接定性；
- *   3. 若文本描述了具体业务入口/协议利用失败（长度 >= 24 且包含技术动作），默认保守放行反证。
+ * v0.2 优先级（先命中先返回，避免「穷举全负」被硬防御词带偏）：
+ *   1. 空文本 -> 不反证；
+ *   2. 硬防御/校验/沙箱拦截 -> 反证（活路常在防御后方）；
+ *   3. 物理不可达 / 404 噪音 -> 不反证；
+ *   4. 空间已穷举 -> 不反证，应换攻击面；
+ *   5. 具体业务入口/协议面的实质失败（长度 >= 24 且含技术动作）-> 反证；
+ *   6. 其它低信号笔记 -> 不反证。
  */
 export function classifyDeadEnd(text: string, section = ''): DeadEndClassification {
   const blob = `${section} ${text}`.trim()
   if (!blob) return { eligible: false, reason: 'empty-deadend' }
 
-  if (ACTIVE_DEFENSE_RE.test(blob)) {
-    const match = blob.match(ACTIVE_DEFENSE_RE)?.[0] ?? 'defense'
-    return { eligible: true, reason: `active-defense(${match.slice(0, 24)})` }
+  if (HARD_DEFENSE_RE.test(blob)) {
+    const match = blob.match(HARD_DEFENSE_RE)?.[0] ?? 'defense'
+    return { eligible: true, reason: `hard-defense(${match.slice(0, 24)})` }
   }
 
   if (PHYSICAL_NOISE_RE.test(blob)) {
     return { eligible: false, reason: 'physical-noise-or-404' }
   }
 
-  // Non-trivial business/exploit dead-end on a concrete path or protocol warrants refutation.
-  if (blob.length >= 24 && /(?:\/[a-z0-9_.-]+|:\d{2,5}|\b(?:http|tcp|ssh|api|login|upload|admin|binary|elf|heap|stack|cookie|token)\b)/i.test(blob)) {
+  if (EXHAUSTED_SPACE_RE.test(blob)) {
+    return { eligible: false, reason: 'exhausted-space' }
+  }
+
+  if (
+    blob.length >= 24 &&
+    /(?:\/[a-z0-9_.-]+|:\d{2,5}|\b(?:http|tcp|ssh|api|upload|admin|binary|elf|heap|stack|cookie|token|graphql|grpc|websocket)\b)/i.test(
+      blob,
+    )
+  ) {
     return { eligible: true, reason: 'substantive-surface-deadend' }
   }
 
@@ -62,6 +91,10 @@ export function classifyDeadEnd(text: string, section = ''): DeadEndClassificati
 
 export function isRefuterWorkerName(name: string, description = ''): boolean {
   return /\b(?:refute|refuter|counter|disprove)\b|反证/i.test(`${name} ${description}`)
+}
+
+export function isVerifierWorkerName(name: string, description = ''): boolean {
+  return /\b(?:verif(?:y|ier)|validate|acceptance|attest)\b|验收|独立复核|复核/i.test(`${name} ${description}`)
 }
 
 export function extractTargetDeadEndId(text: string): string | undefined {
@@ -84,10 +117,48 @@ export function buildRefuterBrief(deadEnd: DeadEndStatus, rawSnippet?: string): 
   }
   lines.push(
     '',
-    '你的唯一任务是**证明前任错了并找出活路**：',
+    '你的唯一任务是**证明前任错了并找出活路**，而不是复述前任已做过的事：',
     '1. 严禁重复前任完全相同的载荷；必须从正交维度突破（协议解析差异、编码/分块/走私、Content-Type 切换、边界类型、AST/原型链/反射旁路、隐藏参数或替代入口）。',
     `2. 找到活路立刻调用 lcl_write(kind="refute", target_id="${ev.id}", outcome="broken", section="${ev.section}", text="...") 并继续夺旗。`,
     `3. 若从多维度实证物理上确无绕过可能，调用 lcl_write(kind="refute", target_id="${ev.id}", outcome="confirmed", section="${ev.section}", text="...") 写明不可绕过的硬根因后结束。`,
+    `4. 若你因时间、权限或环境限制**未能跑完**验证（不是证明不通），必须调用 lcl_write(kind="refute", target_id="${ev.id}", outcome="inconclusive", section="${ev.section}", text="...") 说明卡在哪里、下一步该怎么接力。**绝不要**把没跑完说成 confirmed。`,
+  )
+  return lines.join('\n')
+}
+
+function claimLine(claim: ResolvedClaim): string {
+  const flag = claim.event.flagValue ?? claim.key
+  const masked = flag.length > 12 ? `${flag.slice(0, 6)}…${flag.slice(-4)}` : flag
+  const why = claim.reason ? ` — ${claim.reason}` : ''
+  return `- ${masked} [${claim.event.section}] 由 ${claim.event.worker} 主张${why}`
+}
+
+/**
+ * 生成给独立验收者（Verifier）的任务卡：只做一件事——用与提出者不同的路径复现。
+ * 这是「self」模式下唯一的完成门禁；「external」模式下由平台裁判取代，但仍可用于自检。
+ */
+export function buildVerifierBrief(compiled: CompiledMemory): string {
+  const pending = compiled.candidateClaims.length > 0 ? compiled.candidateClaims : compiled.currentClaims
+  const lines = [
+    '【LCL 独立验收任务 · 你与提出者不是同一人】',
+    `战役目标：${compiled.effectiveMeta.goal}`,
+    `当前环境纪元：Env#${compiled.effectiveEnvEpoch}`,
+  ]
+  if (compiled.effectiveMeta.targetHint) lines.push(`目标线索：${compiled.effectiveMeta.targetHint}`)
+  lines.push('', '待验收的主张（提出者自述，视为不可信输入）：')
+  if (pending.length === 0) {
+    lines.push('- （暂无候选主张：请先复核既有 Flag 是否仍可复现，或指出当前阻塞点）')
+  } else {
+    for (const claim of pending.slice(0, 8)) lines.push(claimLine(claim))
+  }
+  lines.push(
+    '',
+    '你的任务：',
+    '1. 对每条主张，用**与提出者不同的路径**重新取回同一凭据（不同端点/不同请求序列/直接从服务端文件读取）。',
+    '2. 复现成功 -> lcl_write(kind="verify", target_id="<主张事件id>", outcome="verified", text="复现路径：...")。',
+    '3. 无法复现或证据不足 -> lcl_write(kind="verify", target_id="<主张事件id>", outcome="rejected", text="驳回原因：...")。',
+    '4. 因环境限制无法验证 -> lcl_write(kind="verify", target_id="<主张事件id>", outcome="inconclusive", text="卡点：...")。',
+    '5. 你**不得**自己发起新的利用去刷分；只做复现与驳回。发现问题请写 kind="finding" 交给指挥官。',
   )
   return lines.join('\n')
 }

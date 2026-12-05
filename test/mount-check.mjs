@@ -1,10 +1,22 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const runtime = '/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules'
+// DSH 运行时路径按可用性探测：桌面版把 dsh 打进 app.asar（普通 node 读不到），
+// 因此优先 DSH_RUNTIME 显式指定，其次桌面 asar，最后回落到 CLI 全局安装。
+const runtimeCandidates = [
+  process.env.DSH_RUNTIME,
+  '/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules',
+  path.join(homedir(), '.dsh', 'profiles', 'node_modules'),
+].filter((p) => typeof p === 'string' && p.length > 0)
+const runtime = runtimeCandidates.find((p) => existsSync(path.join(p, '@deepseek-ai', 'dsh', 'lib', 'profile-boot.js')))
+if (!runtime) {
+  console.error('未找到可用的 DSH 运行时，可用 DSH_RUNTIME=<path/to/node_modules> 指定')
+  process.exit(2)
+}
+console.log('DSH runtime:', runtime)
 const dshPkg = path.join(runtime, '@deepseek-ai', 'dsh')
 const lclDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const profileName = 'lclcheck'

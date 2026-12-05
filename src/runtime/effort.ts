@@ -1,9 +1,9 @@
 /**
  * src/runtime/effort.ts — 角色与反证驱动的分层思考（scout/worker=low, commander=medium, deep/refuter/stalled=high）。
  */
-import { isRefuterWorkerName } from './refuter.js'
+import { isRefuterWorkerName, isVerifierWorkerName } from './refuter.js'
 
-export type EffortRole = 'commander' | 'scout' | 'worker' | 'deep' | 'refuter' | 'stalled'
+export type EffortRole = 'commander' | 'scout' | 'worker' | 'deep' | 'refuter' | 'verifier' | 'stalled'
 
 const DEEP_HINT_RE = /\b(?:deep|strike|exploit|bypass|waf|sandbox|pwn|reverse|crypto|audit|escalat\w*|unblock|hard)\b|深挖|攻坚|绕过|突破|升档/i
 const SCOUT_HINT_RE = /\b(?:scout|recon|enum|discover|probe|fingerprint)\b|侦察|快探|摸排/i
@@ -21,8 +21,13 @@ export function clearEffortCache(): void {
   modelEffortCache.clear()
 }
 
-export function classifyWorkerRole(name = '', description = '', stalledContext = false): 'scout' | 'worker' | 'deep' | 'refuter' {
+export function classifyWorkerRole(
+  name = '',
+  description = '',
+  stalledContext = false,
+): 'scout' | 'worker' | 'deep' | 'refuter' | 'verifier' {
   if (isRefuterWorkerName(name, description)) return 'refuter'
+  if (isVerifierWorkerName(name, description)) return 'verifier'
   if (stalledContext) return 'deep'
   const blob = `${name}\n${description}`
   if (DEEP_HINT_RE.test(blob)) return 'deep'
@@ -36,6 +41,7 @@ export function desiredEffortForRole(role: EffortRole): string {
       return 'medium'
     case 'deep':
     case 'refuter':
+    case 'verifier':
     case 'stalled':
       return 'high'
     case 'scout':
