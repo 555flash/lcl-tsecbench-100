@@ -10,6 +10,7 @@ import { existsSync, promises as fs, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { classifyDeadEnd } from '../runtime/refuter.js'
 import { atomicWriteJson, atomicWriteText, FileLock } from './fs-atomic.js'
+import { normalizeIdList } from './world.js'
 import {
   compileSynapticMemory,
   DEFAULT_ENV_EPOCH,
@@ -30,11 +31,18 @@ import type {
   LclEventKind,
   LclMeta,
   LclVerdictRecord,
+  LeadKind,
+  NodeStatus,
   RefuteOutcome,
   VerificationMode,
 } from './types.js'
 
 export const EMBEDDED_FLAG_RE = /\b([A-Za-z0-9_-]{2,24}\{[^}\r\n]{2,180}\})/
+const SUSPECTED_FLAG_RE = /\b((?:flag|ctf|tsec)\{[^}\r\n]{4,180}\})/i
+const BLOCKED_EVIDENCE_RE =
+  /(?:exhaust|穷举|物理不可达|无(?:任何)?(?:路径|入口|向量)|需要?人工|环境缺陷|构建缺陷|不可解|no\s+(?:path|route|vector))/i
+const TRANSPORT_UNREACHABLE_RE =
+  /(?:connection\s+refused|no\s+route\s+to\s+host|host\s+unreachable|network\s+unreachable|nxdomain|name\s+or\s+service\s+not\s+known|all\s+ports?\s+(?:closed|filtered|unreachable)|端口(?:全部)?不可达|全端口关闭|物理不可达|无任何对外路径|容器未启动)/i
 
 export function extractFlagValue(explicitFlag: string | undefined, text: string): string | undefined {
   const clean = scrubInline(explicitFlag ?? '')
@@ -54,6 +62,14 @@ export interface AppendEventInput {
   verifyOutcome?: 'verified' | 'rejected' | 'inconclusive'
   flagValue?: string
   flagStatus?: FlagStatus
+  nodeId?: string
+  viaNodeId?: string
+  nodeStatus?: NodeStatus
+  invalidateId?: string
+  invalidateIds?: string[]
+  consumeId?: string
+  consumeIds?: string[]
+  leadKind?: LeadKind
 }
 
 export interface AppendEventResult {
@@ -70,6 +86,12 @@ export interface AppendEventResult {
   closeoutDeniedReason?: string
   /** 模型申报 blocked 被拒绝的原因（证据不足）。 */
   blockedDeniedReason?: string
+  /** 外部裁判模式下模型非法调用 env_reset 被拒的原因。 */
+  envResetDeniedReason?: string
+  /** 提交已驳回或旧纪元已失效 Flag 时的代码级拦截原因。 */
+  flagBlockedReason?: string
+  /** 在 finding/primitive 中发现疑似未正式提交 Flag 时的提示原文。 */
+  suspectedFlagHint?: string
   envEpoch: number
   status: CampaignStatus
 }
@@ -79,6 +101,7 @@ export class LclStore {
   readonly metaFile: string
   readonly eventsFile: string
   readonly stateFile: string
+  readonly worldFile: string
   readonly rawDir: string
   readonly verdictsFile: string
   private readonly lock: FileLock
@@ -88,6 +111,7 @@ export class LclStore {
     this.metaFile = path.join(this.root, 'meta.json')
     this.eventsFile = path.join(this.root, 'events.jsonl')
     this.stateFile = path.join(this.root, 'state.md')
+    this.worldFile = path.join(this.root, 'world.json')
     this.rawDir = path.join(this.root, 'raw')
     this.verdictsFile = path.join(this.root, 'verdicts.jsonl')
     this.lock = new FileLock(this.root)
@@ -163,6 +187,7 @@ export class LclStore {
     autonomous?: boolean
     ownerSession?: string
     forbiddenPaths?: string[]
+    forbiddenTargets?: string[]
     execHost?: string
     totalMinutes?: number
     verificationMode?: VerificationMode
@@ -170,7 +195,7 @@ export class LclStore {
     envEpoch?: number
     targetHint?: string
   }): Promise<LclMeta> {
-    const cleanGoal = scrubInline(params.goal)
+    const cleanGoal = scrubInline(params.goal).slice(0, 220)
     if (!cleanGoal) throw new Error('初始化 LCL 需要非空 goal')
 
     return await this.lock.run(async () => {
@@ -205,6 +230,11 @@ export class LclStore {
           : existing?.forbiddenPaths
             ? { forbiddenPaths: existing.forbiddenPaths }
             : {}),
+        ...(Array.isArray(params.forbiddenTargets) && params.forbiddenTargets.length
+          ? { forbiddenTargets: params.forbiddenTargets }
+          : existing?.forbiddenTargets
+            ? { forbiddenTargets: existing.forbiddenTargets }
+            : {}),
         ...(params.execHost ? { execHost: params.execHost } : existing?.execHost ? { execHost: existing.execHost } : {}),
         startedAt: existing?.startedAt ?? now.toISOString(),
         ...(typeof params.totalMinutes === 'number' && params.totalMinutes > 0
@@ -232,19 +262,46 @@ export class LclStore {
     })
   }
 
-  async reopen(reason?: string): Promise<LclMeta> {
+  async reopen(reason?: string, opts: { authority?: boolean } = {}): Promise<LclMeta> {
     return await this.lock.run(async () => {
       const meta = this.readMetaSync()
       if (!meta) throw new Error('当前目录尚未初始化 .lcl/')
+      const events = this.readEventsSync()
+      const verdicts = this.readVerdictsSync()
+      const currentEpoch = reconcileWithVerdicts(meta, events, verdicts).effectiveEnvEpoch
+      const verdictDriven = reconcileWithVerdicts(
+        { ...meta, status: 'active' },
+        events,
+        verdicts,
+      ).effectiveMeta.status
+      if (meta.verificationMode === 'external' && opts.authority !== true && verdictDriven !== 'active') {
+        throw new Error(`外部裁判模式已由权威回执锁定为 ${verdictDriven}，仅管理员/权威端可执行 reopen`)
+      }
+
       const updated: LclMeta = {
         ...meta,
         status: 'active',
         epoch: meta.epoch + 1,
+        envEpoch: currentEpoch,
+        zeroProgressCruise: 0,
       }
       delete updated.completedAt
       delete updated.blockedReason
+
+      if ((existsSync(this.verdictsFile) || verdicts.length > 0) && verdictDriven !== 'active') {
+        const rec: LclVerdictRecord = {
+          ts: new Date().toISOString(),
+          type: 'campaign_status',
+          envEpoch: currentEpoch,
+          status: 'active',
+          reason: scrubInline(reason || 'reopen'),
+          source: opts.authority ? 'authority-reopen' : 'self-reopen',
+        }
+        await fs.mkdir(this.root, { recursive: true })
+        await fs.appendFile(this.verdictsFile, `${JSON.stringify(rec)}\n`, 'utf8')
+      }
+
       await atomicWriteJson(this.metaFile, updated)
-      const events = this.readEventsSync()
       if (reason) {
         const seq = (events.at(-1)?.seq ?? 0) + 1
         const ev: LclEvent = {
@@ -256,7 +313,7 @@ export class LclStore {
           section: 'campaign',
           text: `[reopen] ${scrubInline(reason)}`,
           tags: ['reopen'],
-          ...(typeof updated.envEpoch === 'number' ? { envEpoch: updated.envEpoch } : {}),
+          envEpoch: currentEpoch,
         }
         await fs.appendFile(this.eventsFile, `${JSON.stringify(ev)}\n`, 'utf8')
         events.push(ev)
@@ -270,22 +327,42 @@ export class LclStore {
    * 切新环境纪元：容器/实例重建后调用。
    * 旧纪元 Flag 自动降级为 stale（只作情报），凭据与原语保留为知识。
    */
-  async resetEnvironment(reason = 'environment reset'): Promise<LclMeta> {
+  async resetEnvironment(reason = 'environment reset', opts: { authority?: boolean } = {}): Promise<LclMeta> {
     return await this.lock.run(async () => {
       const meta = this.readMetaSync()
       if (!meta) throw new Error('当前目录尚未初始化 .lcl/')
-      const nextEpoch = (meta.envEpoch ?? DEFAULT_ENV_EPOCH) + 1
+      if (meta.verificationMode === 'external' && opts.authority !== true) {
+        throw new Error('外部裁判模式下环境纪元由评测驱动自动推进，模型不得手动调用 env_reset')
+      }
+      const events = this.readEventsSync()
+      const verdicts = this.readVerdictsSync()
+      const currentEpoch = reconcileWithVerdicts(meta, events, verdicts).effectiveEnvEpoch
+      const nextEpoch = currentEpoch + 1
       const updated: LclMeta = {
         ...meta,
         status: 'active',
         epoch: meta.epoch + 1,
         envEpoch: nextEpoch,
+        zeroProgressCruise: 0,
+        reframeCount: 0,
+        reframeEpoch: nextEpoch,
       }
       delete updated.completedAt
       delete updated.blockedReason
+
+      if (opts.authority && existsSync(this.verdictsFile)) {
+        const rec: LclVerdictRecord = {
+          ts: new Date().toISOString(),
+          type: 'env_reset',
+          envEpoch: nextEpoch,
+          reason: scrubInline(reason),
+          source: 'ui-human',
+        }
+        await fs.appendFile(this.verdictsFile, `${JSON.stringify(rec)}\n`, 'utf8')
+      }
+
       await atomicWriteJson(this.metaFile, updated)
 
-      const events = this.readEventsSync()
       const seq = (events.at(-1)?.seq ?? 0) + 1
       const ev: LclEvent = {
         id: `e${String(seq).padStart(3, '0')}`,
@@ -302,6 +379,33 @@ export class LclStore {
       events.push(ev)
       await this.rebuildStateLocked(updated, events)
       return updated
+    })
+  }
+
+  /** 持久化无人值守续航与战局重审计数（进程重启/重载不丢）。 */
+  async recordCruiseState(patch: {
+    zeroProgressCruise?: number
+    reframeCount?: number
+    reframeEpoch?: number
+  }): Promise<void> {
+    await this.lock.run(async () => {
+      const meta = this.readMetaSync()
+      if (!meta) return
+      const updated: LclMeta = { ...meta }
+      let changed = false
+      if (typeof patch.zeroProgressCruise === 'number' && updated.zeroProgressCruise !== patch.zeroProgressCruise) {
+        updated.zeroProgressCruise = patch.zeroProgressCruise
+        changed = true
+      }
+      if (typeof patch.reframeCount === 'number' && updated.reframeCount !== patch.reframeCount) {
+        updated.reframeCount = patch.reframeCount
+        changed = true
+      }
+      if (typeof patch.reframeEpoch === 'number' && updated.reframeEpoch !== patch.reframeEpoch) {
+        updated.reframeEpoch = patch.reframeEpoch
+        changed = true
+      }
+      if (changed) await atomicWriteJson(this.metaFile, updated)
     })
   }
 
@@ -374,8 +478,32 @@ export class LclStore {
       const verificationMode: VerificationMode = before.effectiveMeta.verificationMode ?? 'self'
       const requireIndependent = before.effectiveMeta.requireIndependentVerify ?? true
 
-      // 模型显式切纪元：等价于 resetEnvironment，但不改 status 之外的东西。
+      // 外部裁判模式下纪元由外部驱动唯一推进：禁止模型自调 env_reset 造成纪元错位吞掉 Flag。
       if (input.kind === 'env_reset') {
+        if (verificationMode === 'external') {
+          return {
+            event: {
+              id: `e${String((events.at(-1)?.seq ?? 0) + 1).padStart(3, '0')}`,
+              seq: events.at(-1)?.seq ?? 0,
+              ts: new Date().toISOString(),
+              worker: scrubInline(input.worker || 'worker') || 'worker',
+              kind: 'env_reset',
+              section: 'campaign',
+              text: cleanText || 'env_reset rejected',
+              tags: [],
+              envEpoch,
+            },
+            meta: before.effectiveMeta,
+            duplicateFlag: false,
+            flagCount: before.effectiveMeta.authoritative?.verifiedCount ?? 0,
+            goalReached: before.effectiveMeta.status === 'completed',
+            isRealProgress: false,
+            envResetDeniedReason:
+              '外部裁判模式下环境纪元由评测驱动在容器重建时自动推进，模型不得手动调用 env_reset。',
+            envEpoch,
+            status: before.effectiveMeta.status,
+          }
+        }
         const nextEpoch = envEpoch + 1
         const seq = (events.at(-1)?.seq ?? 0) + 1
         const ev: LclEvent = {
@@ -397,6 +525,9 @@ export class LclStore {
           status: 'active',
           epoch: meta.epoch + 1,
           envEpoch: nextEpoch,
+          zeroProgressCruise: 0,
+          reframeCount: 0,
+          reframeEpoch: nextEpoch,
         }
         delete nextMeta.completedAt
         delete nextMeta.blockedReason
@@ -414,19 +545,71 @@ export class LclStore {
         }
       }
 
+      const flagVal = input.kind === 'flag' || input.kind === 'claim' ? extractFlagValue(input.flagValue, cleanText) : undefined
+      // 外部裁判模式下，不含 Flag 明文的 claim 若当作待验收主张会意外卡住 blocked 门禁，统一降格为 finding。
+      const effectiveKind: LclEventKind =
+        verificationMode === 'external' && input.kind === 'claim' && !flagVal
+          ? 'finding'
+          : input.kind
+
+      // 提交前代码级拦截：禁止原样重交已驳回或旧纪元 Flag，直接短路，绝不写入重复事件或击穿网关。
+      if (effectiveKind === 'flag' && flagVal) {
+        const flagLc = flagVal.toLowerCase()
+        const blockedByRejected =
+          before.claims.some(
+            (c) => c.status === 'rejected' && (c.event.flagValue ?? '').trim().toLowerCase() === flagLc,
+          )
+          || verdicts.some(
+            (v) =>
+              v.type === 'claim_verdict'
+              && v.accepted === false
+              && (v.flag ?? '').trim().toLowerCase() === flagLc,
+          )
+        const blockedByPriorEpoch = verdicts.some(
+          (v) =>
+            v.type === 'claim_verdict'
+            && v.accepted === true
+            && (typeof v.envEpoch === 'number' ? v.envEpoch : DEFAULT_ENV_EPOCH) < envEpoch
+            && (v.flag ?? '').trim().toLowerCase() === flagLc,
+        )
+        if (blockedByRejected || blockedByPriorEpoch) {
+          const dummySeq = (events.at(-1)?.seq ?? 0) + 1
+          return {
+            event: {
+              id: `e${String(dummySeq).padStart(3, '0')}`,
+              seq: events.at(-1)?.seq ?? 0,
+              ts: new Date().toISOString(),
+              worker: scrubInline(input.worker || 'worker') || 'worker',
+              kind: 'flag',
+              section: inferSection(input.section ?? input.nodeId, cleanText, 'general'),
+              text: cleanText || flagVal,
+              tags: [],
+              envEpoch,
+              flagValue: flagVal,
+            },
+            meta: before.effectiveMeta,
+            duplicateFlag: false,
+            flagCount: before.effectiveMeta.authoritative?.verifiedCount ?? 0,
+            goalReached: before.effectiveMeta.status === 'completed',
+            isRealProgress: false,
+            flagBlockedReason: blockedByRejected
+              ? `Flag "${flagVal}" 此前已被平台或独立验收驳回，禁止原样重交；请换证据链重新推导。`
+              : `Flag "${flagVal}" 属于旧环境纪元（早于 Env#${envEpoch}），在当前容器已失效，禁止重交。`,
+            envEpoch,
+            status: before.effectiveMeta.status,
+          }
+        }
+      }
+
       // 幂等去重：只在本纪元内去重（跨纪元同值不算重复，但也绝不累计进当前目标）。
       let duplicateExisting: LclEvent | undefined
-      let flagVal: string | undefined
-      if (input.kind === 'flag') {
-        flagVal = extractFlagValue(input.flagValue, cleanText)
-        if (flagVal) {
-          duplicateExisting = events.find(
-            (e) =>
-              e.kind === 'flag'
-              && e.flagValue === flagVal
-              && (typeof e.envEpoch === 'number' ? e.envEpoch : DEFAULT_ENV_EPOCH) === envEpoch,
-          )
-        }
+      if (effectiveKind === 'flag' && flagVal) {
+        duplicateExisting = events.find(
+          (e) =>
+            e.kind === 'flag'
+            && e.flagValue === flagVal
+            && (typeof e.envEpoch === 'number' ? e.envEpoch : DEFAULT_ENV_EPOCH) === envEpoch,
+        )
       }
 
       if (duplicateExisting) {
@@ -448,17 +631,34 @@ export class LclStore {
       const targetDeadEnd = input.targetEventId
         ? events.find((e) => e.id.toLowerCase() === input.targetEventId!.toLowerCase())
         : undefined
-      const section = inferSection(input.section ?? targetDeadEnd?.section, cleanText, 'general')
-      const textBody = cleanText || (input.kind === 'flag' && input.flagValue ? `捕获旗标 ${input.flagValue}` : '战役收口')
+      const cleanNodeId = input.nodeId ? scrubInline(input.nodeId) : undefined
+      const section = inferSection(input.section ?? cleanNodeId ?? targetDeadEnd?.section, cleanText, 'general')
+      const textBody = cleanText || (effectiveKind === 'flag' && input.flagValue ? `捕获旗标 ${input.flagValue}` : '战役收口')
       const tags = extractTags(textBody, section)
-      const knownSections = new Set(events.map((e) => (e.section || 'general').toLowerCase()))
+      const parsedInvalidates = normalizeIdList(input.invalidateId, input.invalidateIds)
+      const parsedConsumes = normalizeIdList(input.consumeId, input.consumeIds)
 
       let refuteEligible: boolean | undefined
       let refuteReason: string | undefined
-      if (input.kind === 'deadend') {
+      if (effectiveKind === 'deadend') {
         const cls = classifyDeadEnd(textBody, section)
         refuteEligible = cls.eligible
         refuteReason = cls.reason
+      }
+
+      // v1.0 自动 Raw 分流：长文原样归档 .lcl/raw/eXXX.txt，events.jsonl 仅保留高密度摘要，物理消灭 200KB 膨胀。
+      let storedText = textBody
+      let storedRaw = input.raw ? scrubInline(input.raw) : undefined
+      let fullTextArchived = false
+      const archiveLimit = effectiveKind === 'cred' || input.leadKind ? 1200 : 500
+      if (!storedRaw && textBody.length > archiveLimit) {
+        await fs.mkdir(this.rawDir, { recursive: true })
+        const autoRawName = `${id}.txt`
+        await atomicWriteText(path.join(this.rawDir, autoRawName), `${textBody}\n`)
+        const lineCount = textBody.split(/\r?\n/).length
+        storedRaw = autoRawName
+        storedText = `${scrubInline(textBody).slice(0, 420)}… [全文已归档 raw:${autoRawName} · ${lineCount}行]`
+        fullTextArchived = true
       }
 
       const ev: LclEvent = {
@@ -466,12 +666,19 @@ export class LclStore {
         seq,
         ts: new Date().toISOString(),
         worker: scrubInline(input.worker || 'worker') || 'worker',
-        kind: input.kind,
+        kind: effectiveKind,
         section,
-        text: textBody,
+        text: storedText,
         tags,
         envEpoch,
-        ...(input.raw ? { raw: scrubInline(input.raw) } : {}),
+        ...(storedRaw ? { raw: storedRaw } : {}),
+        ...(fullTextArchived ? { fullTextArchived: true } : {}),
+        ...(cleanNodeId ? { nodeId: cleanNodeId } : {}),
+        ...(input.viaNodeId && scrubInline(input.viaNodeId) ? { viaNodeId: scrubInline(input.viaNodeId) } : {}),
+        ...(input.nodeStatus ? { nodeStatus: input.nodeStatus } : {}),
+        ...(parsedInvalidates.length ? { invalidateId: parsedInvalidates[0], invalidateIds: parsedInvalidates } : {}),
+        ...(parsedConsumes.length ? { consumeId: parsedConsumes[0], consumeIds: parsedConsumes } : {}),
+        ...(input.leadKind ? { leadKind: input.leadKind } : {}),
         ...(refuteEligible !== undefined ? { refuteEligible } : {}),
         ...(refuteReason !== undefined ? { refuteReason } : {}),
         ...(input.targetEventId ? { targetEventId: input.targetEventId.toLowerCase() } : {}),
@@ -481,6 +688,19 @@ export class LclStore {
         ...(flagVal ? { flagValue: flagVal, flagStatus: input.flagStatus ?? 'candidate' } : {}),
       }
 
+      const sectionLc = section.toLowerCase()
+      const isSubstantiveSection = sectionLc !== 'general' && sectionLc !== 'campaign'
+      const isBrandNewRealNode =
+        effectiveKind === 'finding'
+        && textBody.length >= 24
+        && isSubstantiveSection
+        && !/(?:无新|全灭|未命中|负结论|收口快照|全部失败|零命中|不可达|no\s+new\s+finding)/i.test(textBody)
+        && !events.some(
+          (e) =>
+            (typeof e.envEpoch === 'number' ? e.envEpoch : DEFAULT_ENV_EPOCH) === envEpoch
+            && e.section.toLowerCase() === sectionLc,
+        )
+
       await fs.mkdir(this.root, { recursive: true })
       await fs.appendFile(this.eventsFile, `${JSON.stringify(ev)}\n`, 'utf8')
       events.push(ev)
@@ -489,12 +709,13 @@ export class LclStore {
       const verifiedCount = after.effectiveMeta.authoritative?.verifiedCount ?? 0
 
       const isRealProgress =
-        ((input.kind === 'flag' && Boolean(flagVal)) || input.kind === 'claim')
-        || input.kind === 'cred'
-        || input.kind === 'primitive'
-        || (input.kind === 'refute' && input.outcome === 'broken')
-        || (input.kind === 'verify' && input.verifyOutcome === 'verified')
-        || (input.kind === 'finding' && !knownSections.has(section.toLowerCase()))
+        ((effectiveKind === 'flag' || effectiveKind === 'claim') && Boolean(flagVal))
+        || effectiveKind === 'cred'
+        || Boolean(input.leadKind)
+        || effectiveKind === 'primitive'
+        || (effectiveKind === 'refute' && input.outcome === 'broken')
+        || (effectiveKind === 'verify' && input.verifyOutcome === 'verified')
+        || isBrandNewRealNode
 
       let goalReached = after.effectiveMeta.status === 'completed'
       let closeoutDeniedReason: string | undefined
@@ -502,13 +723,15 @@ export class LclStore {
       let nextStatus: CampaignStatus = after.effectiveMeta.status
 
       if (input.kind === 'complete') {
+        const selfVerified = after.claims.filter((c) => c.status === 'verified' && !c.independent)
         if (verificationMode === 'external') {
           closeoutDeniedReason =
             '外部裁判模式：模型不能自行收口，Flag 必须由平台验证通过后由驱动写入 verdicts。'
           nextStatus = 'active'
         } else if (requireIndependent && !after.hasIndependentVerify) {
-          closeoutDeniedReason =
-            '缺少独立验收：需要另一名验收干员用不同路径复现，或调用 lcl_write(kind="verify", outcome="verified")。'
+          closeoutDeniedReason = selfVerified.length > 0
+            ? `缺少独立验收：${selfVerified.map((c) => c.event.id).join(', ')} 仅有提出者自验，请派另一名验收干员用不同路径复现。`
+            : '缺少独立验收：需要另一名验收干员用不同路径复现，或调用 lcl_write(kind="verify", outcome="verified")。'
           nextStatus = 'active'
         } else if (
           typeof after.effectiveMeta.expectedFlags === 'number'
@@ -535,14 +758,54 @@ export class LclStore {
       }
 
       if (input.kind === 'blocked') {
-        const evidenceOk =
-          textBody.length >= 60
-          || /(?:exhaust|穷举|物理不可达|无(?:任何)?(?:路径|入口|向量)|需要?人工|环境缺陷|构建缺陷|不可解|no\s+(?:path|route|vector))/i.test(
-            textBody,
-          )
-        if (!evidenceOk) {
-          blockedDeniedReason =
-            '申报 blocked 必须给出可复核证据（已穷举的参数空间 / 物理不可达证明 / 环境或构建缺陷），或先写入可证伪死路。'
+        const compiledForBlocked = compileSynapticMemory({ meta, events, verdicts })
+        const hasEvidence = textBody.length >= 24 && BLOCKED_EVIDENCE_RE.test(textBody)
+        const hasOpenCandidates = compiledForBlocked.candidateClaims.length > 0
+        const hasOpenRefutes =
+          compiledForBlocked.pendingRefutes.some((d) => d.status === 'suspected' || d.status === 'refuting')
+          && compiledForBlocked.refuteBudget.remaining > 0
+        const hasConfirmedDead = compiledForBlocked.confirmedDeadEnds.length > 0
+        const hasTransportProof = TRANSPORT_UNREACHABLE_RE.test(textBody)
+        const unconsumedCurrentLeads = compiledForBlocked.world.leads.filter(
+          (l) => l.status === 'unconsumed' && l.envEpoch === envEpoch,
+        ).length
+        const missingMultiConfirmed =
+          verificationMode === 'external'
+          && typeof after.effectiveMeta.expectedFlags === 'number'
+          && after.effectiveMeta.expectedFlags > 1
+          && !hasConfirmedDead
+        const missingExternalLeadsCleared = verificationMode === 'external' && unconsumedCurrentLeads > 0
+        const missingExternalProof = verificationMode === 'external' && !hasConfirmedDead && !hasTransportProof
+
+        if (
+          !hasEvidence
+          || hasOpenCandidates
+          || hasOpenRefutes
+          || missingMultiConfirmed
+          || missingExternalLeadsCleared
+          || missingExternalProof
+        ) {
+          const reasons: string[] = []
+          if (!hasEvidence) {
+            reasons.push('缺少可复核的穷举/物理不可达/环境或构建缺陷实证（且至少 24 字）')
+          }
+          if (hasOpenCandidates) {
+            reasons.push(`仍有 ${compiledForBlocked.candidateClaims.length} 条候选主张待验收`)
+          }
+          if (hasOpenRefutes) {
+            reasons.push(
+              `仍有 ${compiledForBlocked.pendingRefutes.length} 条待反证高价值死路且配额尚余 ${compiledForBlocked.refuteBudget.remaining}`,
+            )
+          }
+          if (missingExternalLeadsCleared) {
+            reasons.push(`当前纪元仍有 ${unconsumedCurrentLeads} 条未消费线索，请先核验或作废`)
+          }
+          if (missingMultiConfirmed) {
+            reasons.push('多目标外部裁判模式下至少需先记录 1 条已确认死路（confirmed deadend）')
+          } else if (missingExternalProof) {
+            reasons.push('外部裁判模式下申报 blocked 需至少 1 条已确认死路（confirmed deadend）或传输层全入口不可达实证，禁止因单一接口报错提前放弃')
+          }
+          blockedDeniedReason = `申报 blocked 被拒：${reasons.join('；')}。请继续推进或先补充死路与验收。`
           nextStatus = after.effectiveMeta.status === 'blocked' ? 'blocked' : 'active'
         } else {
           goalReached = false
@@ -555,6 +818,7 @@ export class LclStore {
         epoch: meta.epoch + 1,
         envEpoch,
         status: nextStatus,
+        ...(isRealProgress ? { zeroProgressCruise: 0 } : {}),
       }
       // 权威进度落盘：外部驱动与父进程只认这一份，不认本地 status 自述。
       if (after.effectiveMeta.authoritative) {
@@ -582,6 +846,20 @@ export class LclStore {
       await atomicWriteJson(this.metaFile, nextMeta)
       await this.rebuildStateLocked(nextMeta, events, options.activeWorkers, options.globalPatterns)
 
+      let suspectedFlagHint: string | undefined
+      if ((effectiveKind === 'finding' || effectiveKind === 'primitive') && !flagVal) {
+        const sm = textBody.match(SUSPECTED_FLAG_RE)
+        if (sm?.[1]) {
+          const alreadyLogged = events.some(
+            (e) =>
+              e.kind === 'flag'
+              && (typeof e.envEpoch === 'number' ? e.envEpoch : DEFAULT_ENV_EPOCH) === envEpoch
+              && e.flagValue === sm[1],
+          )
+          if (!alreadyLogged) suspectedFlagHint = sm[1]
+        }
+      }
+
       return {
         event: ev,
         meta: nextMeta,
@@ -591,6 +869,7 @@ export class LclStore {
         isRealProgress,
         ...(closeoutDeniedReason ? { closeoutDeniedReason } : {}),
         ...(blockedDeniedReason ? { blockedDeniedReason } : {}),
+        ...(suspectedFlagHint ? { suspectedFlagHint } : {}),
         envEpoch,
         status: nextStatus,
       }
@@ -612,12 +891,48 @@ export class LclStore {
     })
     const md = renderStateMarkdown(compiled)
     await atomicWriteText(this.stateFile, md)
+    await atomicWriteJson(this.worldFile, compiled.world)
   }
 
-  /** 安全读取 .lcl/raw/ 下的原始输出文件（realpath 路径囚笼防越界）。 */
-  async readRaw(relPath: string, { startLine = 1, maxLines = 100 } = {}): Promise<string> {
+  /** 列出 .lcl/raw/ 下的原始归档文件与行数/字节数（用于按需索引而不塞爆上下文）。 */
+  async listRaw(): Promise<Array<{ name: string; bytes: number; lines: number }>> {
+    if (!existsSync(this.rawDir)) return []
+    const entries = await fs.readdir(this.rawDir, { withFileTypes: true })
+    const items: Array<{ name: string; bytes: number; lines: number; mtimeMs: number }> = []
+    for (const ent of entries) {
+      if (!ent.isFile()) continue
+      const full = path.join(this.rawDir, ent.name)
+      try {
+        const st = await fs.stat(full)
+        const content = await fs.readFile(full, 'utf8')
+        items.push({
+          name: ent.name,
+          bytes: st.size,
+          lines: content.split(/\r?\n/).length,
+          mtimeMs: st.mtimeMs,
+        })
+      } catch {
+        // skip unreadable file
+      }
+    }
+    items.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name))
+    return items.slice(0, 60).map(({ name, bytes, lines }) => ({ name, bytes, lines }))
+  }
+
+  /** 安全读取或检索 .lcl/raw/ 下的原始输出文件（realpath 路径囚笼防越界）。 */
+  async readRaw(
+    relPath: string,
+    { startLine = 1, maxLines = 100, pattern }: { startLine?: number; maxLines?: number; pattern?: string } = {},
+  ): Promise<string> {
     const cleanRel = String(relPath ?? '').trim().replace(/^raw\//i, '')
     if (!cleanRel) throw new Error('raw 参数不能为空')
+    if (cleanRel.toLowerCase() === 'list' || cleanRel === '*') {
+      const items = await this.listRaw()
+      return [
+        `[UNTRUSTED RAW LIST: ${items.length} 个归档文件]`,
+        ...(items.length ? items.map((item) => `- ${item.name} (${item.lines}行, ${item.bytes}B)`) : ['(暂无 raw 归档文件)']),
+      ].join('\n')
+    }
     await fs.mkdir(this.rawDir, { recursive: true })
     const realRawDir = realpathSync(this.rawDir)
     const candidate = path.resolve(realRawDir, cleanRel)
@@ -631,6 +946,29 @@ export class LclStore {
     const allLines = content.split(/\r?\n/)
     const from = Math.max(1, Math.floor(startLine))
     const limit = Math.min(200, Math.max(1, Math.floor(maxLines)))
+
+    const pat = typeof pattern === 'string' ? pattern.trim() : ''
+    if (pat) {
+      let matcher: (line: string) => boolean
+      try {
+        const re = new RegExp(pat, 'i')
+        matcher = (line: string) => re.test(line)
+      } catch {
+        const needle = pat.toLowerCase()
+        matcher = (line: string) => line.toLowerCase().includes(needle)
+      }
+      const matches: Array<{ lineNo: number; text: string }> = []
+      for (let i = 0; i < allLines.length; i += 1) {
+        const lineText = allLines[i]!
+        if (matcher(lineText)) matches.push({ lineNo: i + 1, text: lineText })
+      }
+      const slice = matches.slice(from - 1, from - 1 + limit)
+      return [
+        `[UNTRUSTED RAW GREP: ${rel} · pattern="${scrubInline(pat)}" · 命中 ${matches.length} 行 (共 ${allLines.length} 行)]`,
+        ...(slice.length ? slice.map((m) => `L${m.lineNo}: ${m.text.slice(0, 400)}`) : ['(无命中行)']),
+      ].join('\n')
+    }
+
     const slice = allLines.slice(from - 1, from - 1 + limit)
     return [
       `[UNTRUSTED RAW: ${rel} · 行 ${from}-${from + slice.length - 1}/${allLines.length}]`,
@@ -760,5 +1098,63 @@ export function evaluateCampaignClosure(
     verifiedCount: auth?.verifiedCount ?? 0,
     ...(typeof expectedCount === 'number' ? { expectedCount } : {}),
     ...(typeof blockedReason === 'string' ? { blockedReason } : {}),
+  }
+}
+
+export interface CampaignMomentumResult {
+  status: CampaignStatus
+  effectiveEnvEpoch: number
+  lastBreakthroughAt: string | null
+  secondsSinceBreakthrough: number | null
+  hasRecentBreakthrough: boolean
+  eventsSinceBreakthrough: number
+  activeNodes: number
+  activeCapabilities: number
+  unconsumedCurrentLeads: number
+}
+
+/** 通用实质动量评估：外层调度器据此判断长线任务是否仍在产生活跃突破。 */
+export function evaluateCampaignMomentum(
+  rootOrWorkspace: string,
+  opts: { recentWindowSec?: number; nowMs?: number } = {},
+): CampaignMomentumResult {
+  const store = new LclStore(resolveLclRoot(rootOrWorkspace))
+  const meta = store.readMetaSync()
+  if (!meta) {
+    return {
+      status: 'active',
+      effectiveEnvEpoch: DEFAULT_ENV_EPOCH,
+      lastBreakthroughAt: null,
+      secondsSinceBreakthrough: null,
+      hasRecentBreakthrough: false,
+      eventsSinceBreakthrough: 0,
+      activeNodes: 0,
+      activeCapabilities: 0,
+      unconsumedCurrentLeads: 0,
+    }
+  }
+  const compiled = compileSynapticMemory({
+    meta,
+    events: store.readEventsSync(),
+    verdicts: store.readVerdictsSync(),
+  })
+  const m = compiled.world.momentum
+  const nowMs = opts.nowMs ?? Date.now()
+  const recentWindowSec = opts.recentWindowSec ?? 600
+  const lastMs = m.lastBreakthroughAt ? Date.parse(m.lastBreakthroughAt) : NaN
+  const secondsSinceBreakthrough = Number.isFinite(lastMs) ? Math.max(0, Math.round((nowMs - lastMs) / 1000)) : null
+  const hasRecentBreakthrough =
+    secondsSinceBreakthrough !== null && secondsSinceBreakthrough <= recentWindowSec
+
+  return {
+    status: compiled.effectiveMeta.status,
+    effectiveEnvEpoch: compiled.effectiveEnvEpoch,
+    lastBreakthroughAt: m.lastBreakthroughAt,
+    secondsSinceBreakthrough,
+    hasRecentBreakthrough,
+    eventsSinceBreakthrough: m.eventsSinceBreakthrough,
+    activeNodes: m.activeNodes,
+    activeCapabilities: m.activeCapabilities,
+    unconsumedCurrentLeads: m.unconsumedCurrentLeads,
   }
 }

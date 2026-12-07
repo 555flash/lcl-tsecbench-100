@@ -1,0 +1,203 @@
+# LCL v1.4 — 独立最小 DSH Profile（Standalone Minimal Profile）
+#
+# 为什么需要它：
+#   `cordis.patch.yml` 是 Desktop / Web 预设模式，它必须叠在 `dsh-base` 之上
+#   （需要 agentPresets、settings、sandbox、telemetry、web 服务……）。无头评测
+#   容器里这些全是纯开销：多加载 100+ 行、多起一个 HTTP 服务、多一份遥测，
+#   还会把「预设未挂载」和「内核缺失」两类故障混在同一个报错里。
+#
+# 本文件是**完整的 Cordis 树**（对齐 `@deepseek-ai/dsh-sdk-minimal` 的做法）：
+#   - 零 `dsh-base`、零 `dsh-web-app`、零 `agentPresets`；
+#   - 零 sandbox 策略、零 telemetry、零 settings / config-editor；
+#   - 每一行都是 LCL 真正用到的内核服务，缺一个就会在挂载门禁里立刻暴露。
+#
+# 用法（docker/runner.mjs 与 test/mount-check.mjs --minimal）：
+#   把本文件内容写成 `<profile>/cordis.patch.yml`，profile 的
+#   `dsh.profile.bundles` 留空，然后 `boot.runProfile(...)`。
+#   此时 `lcl-native` 必须以 `standalone: true` 挂载：没有 agentPresets 可查，
+#   注册表只能靠「预设 id 缺失即视为 LCL」来判定归属。
+- insert:
+    # ---------------------------------------------------------------- 内核服务
+    - id: timer
+      name: '@deepseek-ai/cordis-plugin-timer'
+
+    - id: llm
+      name: '@deepseek-ai/dsh-llm'
+
+    - id: llm-retry
+      name: '@deepseek-ai/dsh-llm-retry'
+
+    - id: deepseek-llm-api-extensions
+      name: '@deepseek-ai/dsh-deepseek-llm-api-extensions'
+
+    - id: llm-deepseek
+      name: '@deepseek-ai/dsh-llm-deepseek-api-key'
+      config:
+        apiKeyEnv: DEEPSEEK_API_KEY
+        defaultContextWindow: !!js Number(process.env.DSH_CONTEXT_WINDOW ?? 1000000)
+        streamIdleTimeoutMs: 172800000
+
+    - id: llm-pi-ai
+      name: '@deepseek-ai/dsh-llm-pi-ai'
+
+    # ------------------------------------------------------------ 会话与持久化
+    - id: session
+      name: '@deepseek-ai/dsh-session'
+
+    - id: session-projection
+      name: '@deepseek-ai/dsh-session-projection'
+
+    - id: session-persistence-jsonl
+      name: '@deepseek-ai/dsh-session-persistence-jsonl'
+      config:
+        root: !!js dshHomePath('sessions')
+        compression: none
+
+    - id: session-checkpoint-policy
+      name: '@deepseek-ai/dsh-session-checkpoint-policy'
+
+    - id: attachment-local
+      name: '@deepseek-ai/dsh-attachment-local'
+
+    # ----------------------------------------------------------------- 文件系统
+    - id: filesystem
+      name: '@deepseek-ai/dsh-fs-local'
+
+    - id: fs-observation-policy
+      name: '@deepseek-ai/dsh-fs-observation-policy'
+
+    - id: working-directory
+      name: '@deepseek-ai/dsh-working-directory'
+
+    - id: tool-working-directory
+      name: '@deepseek-ai/dsh-tool-working-directory'
+
+    # --------------------------------------------------------------- 进程与 shell
+    - id: subprocess
+      name: '@deepseek-ai/dsh-subprocess-local'
+
+    - id: shell-env
+      name: '@deepseek-ai/dsh-shell-env'
+
+    - id: bash-local
+      name: '@deepseek-ai/dsh-bash-local'
+      disabled: !!js process.platform === 'win32'
+      config:
+        timeoutMs: 90000
+
+    - id: pwsh-local
+      name: '@deepseek-ai/dsh-pwsh-local'
+      disabled: !!js process.platform !== 'win32'
+
+    # ------------------------------------------------------------- 后台任务与溢出
+    - id: jobs
+      name: '@deepseek-ai/dsh-jobs-local'
+
+    - id: spill-local
+      name: '@deepseek-ai/dsh-spill-local'
+
+    - id: spill-policy
+      name: '@deepseek-ai/dsh-spill-policy'
+      config:
+        maxInlineTokens: 12500
+
+    # ----------------------------------------------------------- Prompt 与工具层
+    - id: system-prompt
+      name: '@deepseek-ai/dsh-system-prompt'
+      config:
+        includeHarnessIdentity: false
+        includeRuntimeContext: false
+
+    - id: tools
+      name: '@deepseek-ai/dsh-tools'
+
+    - id: timeout-policy
+      name: '@deepseek-ai/dsh-tool-call-timeout-policy'
+
+    - id: time-context
+      name: '@deepseek-ai/dsh-time-context'
+
+    # --------------------------------------------------------------- 上下文预算
+    - id: token-meter
+      name: '@deepseek-ai/dsh-token-meter'
+
+    - id: compaction-basic
+      name: '@deepseek-ai/dsh-compaction-basic'
+
+    - id: tool-result-pruner
+      name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+      config:
+        thresholdChars: 8192
+        headChars: 4096
+        tailChars: 1024
+
+    # ------------------------------------------------------------------- Agent 内核
+    - id: agent
+      name: '@deepseek-ai/dsh-agent'
+
+    - id: agent-loop
+      name: '@deepseek-ai/dsh-agent-loop'
+      config:
+        agents: []
+
+    # ------------------------------------------------------------------ 多 Agent 调度
+    - id: subagent
+      name: '@deepseek-ai/dsh-subagent'
+
+    - id: subagent-spawn-in-process
+      name: '@deepseek-ai/dsh-subagent-spawn-in-process'
+      config:
+        providerName: spawn
+
+    - id: subagent-fork-in-process
+      name: '@deepseek-ai/dsh-subagent-fork-in-process'
+      config:
+        providerName: fork
+
+    - id: tool-subagent-control
+      name: '@deepseek-ai/dsh-tool-subagent-control'
+      config:
+        interrupt: true
+
+    - id: tool-subagent
+      name: '@deepseek-ai/dsh-tool-subagent'
+      config:
+        provider: spawn
+        toolName: subagent
+        modelSelection: true
+        modelDiscovery: true
+
+    - id: tool-subagent-fork
+      name: '@deepseek-ai/dsh-tool-subagent'
+      config:
+        provider: fork
+        toolName: subagent_fork
+
+    # --------------------------------------------------------------------- 基础工具
+    - id: tool-bash
+      name: '@deepseek-ai/dsh-tool-bash'
+      disabled: !!js process.platform === 'win32'
+
+    - id: tool-pwsh
+      name: '@deepseek-ai/dsh-tool-pwsh'
+      disabled: !!js process.platform !== 'win32'
+
+    - id: tool-fs
+      name: '@deepseek-ai/dsh-tool-fs'
+      config:
+        applyPatch: false
+
+    - id: tool-fs-search
+      name: '@deepseek-ai/dsh-tool-fs-search'
+      config:
+        sampleOverCapGlobResults: false
+
+    - id: tool-jobs
+      name: '@deepseek-ai/dsh-tool-jobs'
+
+    # ------------------------------------------------------------------ LCL 本体
+    # standalone: 没有 agentPresets 服务可查，注册表按「预设 id 缺失即 LCL」判定。
+    - id: lcl-native
+      name: 'dsh-preset-lcl'
+      config:
+        standalone: true

@@ -1,5 +1,5 @@
 /**
- * src/tools/register.ts — LCL 极简 2 工具接口（lcl_write / lcl_read），零摩擦参数容错。
+ * src/tools/register.ts — LCL 极简 3 工具接口（lcl_write / lcl_read / lcl_shell），零摩擦参数容错。
  *
  * v0.2：模型写入的一切主张都是「候选」。只有外部裁判回执或独立验收者能把它变成 verified；
  * 收口（complete）只是申请，收口被拒会明确回传原因。
@@ -7,13 +7,17 @@
 import path from 'node:path'
 import { appendCrossPattern, LclStore, loadCrossPatterns } from '../memory/store.js'
 import { clip, compileSynapticMemory, renderStateMarkdown, scrubInline } from '../memory/synapse.js'
-import type { FlagStatus, LclEventKind, RefuteOutcome } from '../memory/types.js'
+import type { FlagStatus, LclEventKind, LeadKind, NodeStatus, RefuteOutcome } from '../memory/types.js'
+import { parseLclUri } from '../memory/uri.js'
+import { submitToVerdictGateway } from '../memory/verdict-gateway.js'
+import { renderWorldMarkdown } from '../memory/world.js'
 import { delegationDepthOf } from '../runtime/dsh-adapter.js'
 import type { OverrideTracker } from '../runtime/guard.js'
 import type { LclLifecycleEngine } from '../runtime/lifecycle.js'
 import { buildRefuterBrief, buildVerifierBrief } from '../runtime/refuter.js'
 import { noteKnownLclRoot } from '../runtime/hub.js'
 import { type LclSessionRegistry } from '../runtime/registry.js'
+import type { SharedShellSignal } from '../runtime/shell-pool.js'
 
 const VALID_WRITE_KINDS = new Set([
   'init', 'reopen', 'override', 'finding', 'cred', 'deadend', 'refute', 'flag',
@@ -21,8 +25,12 @@ const VALID_WRITE_KINDS = new Set([
 ])
 
 const WRITE_KIND_ENUM = [
-  'init', 'finding', 'cred', 'primitive', 'deadend', 'refute', 'flag',
-  'claim', 'verify', 'complete', 'blocked', 'env_reset', 'reopen', 'override',
+  'finding', 'cred', 'primitive', 'deadend', 'refute', 'flag',
+  'verify', 'init', 'complete', 'blocked', 'env_reset', 'reopen', 'override',
+]
+const EXTERNAL_WRITE_KIND_ENUM = [
+  'finding', 'cred', 'primitive', 'deadend', 'refute', 'flag',
+  'init', 'blocked', 'override',
 ]
 
 function textOut(schemaNote?: string) {
@@ -69,49 +77,53 @@ export function registerLclTools({
   lifecycle: LclLifecycleEngine
   overrides: OverrideTracker
 }): void {
+  let initCwd = process.cwd()
+  try {
+    initCwd = ctx?.workingDirectory?.get?.() || process.cwd()
+  } catch {
+    initCwd = process.cwd()
+  }
+  const bootExternal =
+    Boolean(lifecycle.config.verdictGatewayUrl)
+    || new LclStore(path.join(initCwd, '.lcl')).readMetaSync()?.verificationMode === 'external'
+
   // Tool 1: lcl_write — single zero-friction write primitive
   ctx.tools.register({
     name: 'lcl_write',
     description:
-      '写入 LCL 无损共享介质（.lcl/）：init 建立目标，finding/cred/primitive/deadend/refute 追加无损证据，'
-      + 'flag 记录候选交付物，verify 独立复现，blocked 申报不可达，complete 申请收口（需验收/平台确认）。'
-      + '任何缺省字段自动推断，写死路命中防护拦截时会自动标记 ⚡ 待反证。',
+      bootExternal
+        ? '写入 LCL 无损共享介质（.lcl/）。常用写入：finding / cred / primitive / deadend（命中硬防御自动入反证队列）/ refute / flag（即时同步平台裁决）；管理：init / blocked / override。缺省字段自动推断。'
+        : '写入 LCL 无损共享介质（.lcl/）。常用写入：finding（发现）/ cred（凭据与线索）/ primitive（漏洞原语）/ '
+          + 'deadend（死路，命中硬防御自动入反证队列）/ refute（反证）/ flag（候选 Flag）。'
+          + '验收与指挥官管理：verify / init / complete / blocked / env_reset / reopen / override。缺省字段自动推断。',
     parameters: {
       type: 'object',
       properties: {
         kind: {
           type: 'string',
-          enum: WRITE_KIND_ENUM,
-          description: '写入类型（默认 finding）。',
+          enum: bootExternal ? EXTERNAL_WRITE_KIND_ENUM : WRITE_KIND_ENUM,
+          description: '写入类型（默认 finding；传入 flag 参数时自动视为 flag）。',
         },
-        text: { type: 'string', description: '原始无损陈述（命令、响应字节、凭据、失败姿势、或目标描述）。' },
-        section: { type: 'string', description: '可选归属攻击面/目标区块（省略自动推断）。' },
+        text: { type: 'string', description: '高密度实证结论（路径、参数、状态码、关键响应、凭据、失败姿势或目标描述）。' },
+        node: { type: 'string', description: '可选目标/阶段节点名（如 10.0.1.5:8080、web-edge、db-node；省略自动推断）。' },
+        via_node: { type: 'string', description: '可选上游跳板节点名（发现新节点/横向目标时标注来源）。' },
         raw: { type: 'string', description: '可选 .lcl/raw/ 下的原始长输出相对路径。' },
-        flag: { type: 'string', description: 'kind="flag" 时的旗标值（也可直接写在 text 里自动提取，本纪元内幂等去重）。' },
-        flag_status: {
-          type: 'string',
-          enum: ['candidate', 'submitted', 'rejected'],
-          description: '可选旗标状态；verified 只能由独立验收或外部裁判产生。',
-        },
+        flag: { type: 'string', description: 'kind="flag" 时的 Flag 原文（也可写在 text 里自动提取，本纪元内幂等去重）。' },
         target_id: { type: 'string', description: 'kind="refute"/"verify" 时指向目标事件 id（如 e004）。' },
         outcome: {
           type: 'string',
           enum: ['broken', 'confirmed', 'inconclusive', 'verified', 'rejected'],
           description:
-            'kind="refute"：broken=找到活路，confirmed=双证真死路，inconclusive=没跑完需接力；kind="verify"：verified=复现通过，rejected=驳回。',
+            'kind="refute"：broken=找到活路，confirmed=双证真死路，inconclusive=没跑完需接力；kind="verify"：verified=复现通过，rejected=驳回，inconclusive=未完成核验。',
         },
-        verify_outcome: {
-          type: 'string',
-          enum: ['verified', 'rejected', 'inconclusive'],
-          description: 'kind="verify" 的独立复现结果。',
-        },
+        consume_id: { type: 'string', description: '可选将已消化利用的线索 id 标为已消费（支持单条或逗号分隔批量，如 "e017,e023"）。' },
+        invalidate_id: { type: 'string', description: '可选将已证伪/过时的旧原语、线索、finding 或 deadend 标为失效退场（支持逗号分隔批量，如 "e018,e020"）。' },
         scope: { type: 'string', description: 'kind="init" 时的授权范围描述。' },
-        expected_flags: { type: 'integer', description: 'kind="init" 时的预期交付物数量。' },
+        expected_flags: { type: 'integer', description: 'kind="init" 时的预期 Flag 数量。' },
         total_minutes: { type: 'number', description: 'kind="init" 时的可选总时间预算（分钟）。' },
         autonomous: { type: 'boolean', description: 'kind="init" 时是否无人值守持续运行（默认 true）。' },
         forbidden_paths: { type: 'array', items: { type: 'string' }, description: 'kind="init" 时的可选禁区路径列表。' },
-        target_hint: { type: 'string', description: 'kind="init" 时的可选目标线索（例如部署位置、题目提示）。' },
-        pattern_summary: { type: 'string', description: '收口时可选写入跨题同族 Pattern 破口摘要（自动脱敏）。' },
+        target_hint: { type: 'string', description: 'kind="init" 时的可选目标入口或线索。' },
         store: { type: 'string', description: '可选指定战役目录或 .lcl 路径（通常省略自动绑定）。' },
       },
       required: ['text'],
@@ -120,7 +132,10 @@ export function registerLclTools({
     async execute(args: any, exec: any) {
       const agent = exec?.agent
       const rawKind = String(args?.kind ?? 'finding').trim().toLowerCase()
-      const kind = VALID_WRITE_KINDS.has(rawKind) ? rawKind : 'finding'
+      let kind = VALID_WRITE_KINDS.has(rawKind) ? rawKind : 'finding'
+      if (typeof args?.flag === 'string' && args.flag.trim() && kind !== 'flag' && kind !== 'claim') {
+        kind = 'flag'
+      }
       const text = String(args?.text ?? args?.flag ?? '').trim()
 
       if (kind === 'override') {
@@ -157,19 +172,27 @@ export function registerLclTools({
       }
 
       if (kind === 'reopen') {
-        const meta = await store.reopen(text)
-        if (agent) registry.bind(ctx, agent, store.root)
-        lifecycle.markCampaignActive(store.root)
-        return { ok: true, message: `已重新激活 LCL 战役（epoch=${meta.epoch}），恢复无人值守推进。` }
+        try {
+          const meta = await store.reopen(text, { authority: false })
+          if (agent) registry.bind(ctx, agent, store.root)
+          lifecycle.markCampaignActive(store.root)
+          return { ok: true, message: `已重新激活 LCL 战役（epoch=${meta.epoch}），恢复无人值守推进。` }
+        } catch (error: any) {
+          return { ok: false, message: error?.message ?? 'reopen 被拒：仅权威端可重新打开已锁定战役。' }
+        }
       }
 
       if (kind === 'env_reset') {
-        const meta = await store.resetEnvironment(text || 'manual env reset')
-        if (agent) registry.bind(ctx, agent, store.root)
-        lifecycle.markCampaignActive(store.root)
-        return {
-          ok: true,
-          message: `已切换到环境纪元 Env#${meta.envEpoch ?? 0}。旧纪元的 Flag 自动失效（仅作情报），凭据与原语保留可复用；请重新确认当前实例的可达面。`,
+        try {
+          const meta = await store.resetEnvironment(text || 'manual env reset', { authority: false })
+          if (agent) registry.bind(ctx, agent, store.root)
+          lifecycle.markCampaignActive(store.root)
+          return {
+            ok: true,
+            message: `已切换到环境纪元 Env#${meta.envEpoch ?? 0}。旧纪元的 Flag 自动失效（仅作情报），凭据与原语保留可复用；请重新确认当前实例的可达面。`,
+          }
+        } catch (error: any) {
+          return { ok: false, message: error?.message ?? '外部裁判模式下环境纪元由驱动自动推进，无需手动调用 env_reset。' }
         }
       }
 
@@ -193,6 +216,25 @@ export function registerLclTools({
               : inferVerifyOutcome(text)
           : undefined
 
+      const validNodeStatuses = new Set(['discovered', 'active', 'blocked', 'exhausted', 'done'])
+      const validLeadKinds = new Set(['credential', 'key', 'config', 'artifact', 'endpoint'])
+      const nodeId = typeof args?.node === 'string' && args.node.trim() ? args.node.trim() : undefined
+      const viaNodeId = typeof args?.via_node === 'string' && args.via_node.trim() ? args.via_node.trim() : undefined
+      const nodeStatus =
+        typeof args?.node_status === 'string' && validNodeStatuses.has(args.node_status)
+          ? (args.node_status as NodeStatus)
+          : undefined
+      const invalidateId =
+        typeof args?.invalidate_id === 'string' && args.invalidate_id.trim() ? args.invalidate_id.trim() : undefined
+      const invalidateIds = Array.isArray(args?.invalidate_ids) ? args.invalidate_ids.map(String) : undefined
+      const consumeId =
+        typeof args?.consume_id === 'string' && args.consume_id.trim() ? args.consume_id.trim() : undefined
+      const consumeIds = Array.isArray(args?.consume_ids) ? args.consume_ids.map(String) : undefined
+      const leadKind =
+        typeof args?.lead_kind === 'string' && validLeadKinds.has(args.lead_kind)
+          ? (args.lead_kind as LeadKind)
+          : undefined
+
       const res = await store.appendEvent(
         {
           kind: kind as LclEventKind,
@@ -205,15 +247,125 @@ export function registerLclTools({
           ...(verifyOutcome ? { verifyOutcome } : {}),
           ...(typeof args?.flag === 'string' && args.flag.trim() ? { flagValue: args.flag } : {}),
           ...(args?.flag_status ? { flagStatus: args.flag_status as FlagStatus } : {}),
+          ...(nodeId ? { nodeId } : {}),
+          ...(viaNodeId ? { viaNodeId } : {}),
+          ...(nodeStatus ? { nodeStatus } : {}),
+          ...(invalidateId ? { invalidateId } : {}),
+          ...(invalidateIds ? { invalidateIds } : {}),
+          ...(consumeId ? { consumeId } : {}),
+          ...(consumeIds ? { consumeIds } : {}),
+          ...(leadKind ? { leadKind } : {}),
         },
         { activeWorkers, globalPatterns },
       )
 
+      if (res.flagBlockedReason) {
+        return { ok: false, message: `⚠️ ${res.flagBlockedReason}` }
+      }
+
       if (agent) registry.bind(ctx, agent, store.root)
-      lifecycle.noteEventWritten(store.root, worker, res.isRealProgress)
+      lifecycle.noteEventWritten(
+        store.root,
+        { sessionId: agent?.session?.id, workerName: worker, section: res.event.section },
+        res.isRealProgress,
+      )
+
+      // 同步外部裁判网关（ms 级直接拿到平台接受/重复/驳回与总进度，不再等 5s 轮询）。
+      let gatewayFeedback = ''
+      let gatewayGoalReached = false
+      let gatewayFlagCount = res.flagCount
+      if (
+        res.event.kind === 'flag'
+        && !res.duplicateFlag
+        && res.event.flagValue
+        && (res.meta.verificationMode ?? 'self') === 'external'
+        && lifecycle.config.verdictGatewayUrl
+      ) {
+        const gw = await submitToVerdictGateway(
+          lifecycle.config.verdictGatewayUrl,
+          {
+            flag: res.event.flagValue,
+            eventId: res.event.id,
+            envEpoch: res.envEpoch,
+            section: res.event.section,
+            ...(res.event.nodeId ? { node: res.event.nodeId } : {}),
+            text,
+          },
+          {
+            ...(lifecycle.config.verdictGatewayToken ? { token: lifecycle.config.verdictGatewayToken } : {}),
+          },
+        )
+        if (gw.ok) {
+          if (gw.verdictRecorded !== true && typeof gw.accepted === 'boolean') {
+            await store.appendVerdict({
+              type: 'claim_verdict',
+              envEpoch: res.envEpoch,
+              flag: res.event.flagValue,
+              accepted: gw.accepted,
+              ...(gw.reason ? { reason: gw.reason } : {}),
+              ...(typeof gw.verifiedCount === 'number' ? { verifiedCount: gw.verifiedCount } : {}),
+              ...(typeof gw.expectedCount === 'number' ? { expectedCount: gw.expectedCount } : {}),
+              source: 'verdict-gateway',
+            })
+            if (gw.completed) {
+              await store.appendVerdict({
+                type: 'campaign_status',
+                envEpoch: res.envEpoch,
+                status: 'completed',
+                ...(typeof gw.verifiedCount === 'number' ? { verifiedCount: gw.verifiedCount } : {}),
+                ...(typeof gw.expectedCount === 'number' ? { expectedCount: gw.expectedCount } : {}),
+                source: 'verdict-gateway',
+              })
+            }
+          }
+          const synced = await store.syncVerdicts()
+          const syncedMeta = synced.meta ?? res.meta
+          gatewayFlagCount = syncedMeta.authoritative?.verifiedCount ?? gw.verifiedCount ?? res.flagCount
+          gatewayGoalReached = syncedMeta.status === 'completed' || gw.completed === true
+          const totalTag = typeof (gw.expectedCount ?? syncedMeta.expectedFlags) === 'number'
+            ? `/${gw.expectedCount ?? syncedMeta.expectedFlags}`
+            : ''
+          if (gw.duplicate) {
+            gatewayFeedback = ` | ℹ️ 网关回执：重复提交（当前进度 ${gatewayFlagCount}${totalTag}）`
+          } else if (gw.accepted) {
+            gatewayFeedback = gatewayGoalReached
+              ? ` | 🏁 网关回执：平台确认全部达标 (${gatewayFlagCount}${totalTag})`
+              : ` | ✅ 网关回执：平台确认有效 (${gatewayFlagCount}${totalTag})`
+          } else if (gw.accepted === false) {
+            gatewayFeedback = ` | ❌ 网关回执：平台驳回（${gw.reason ?? '未通过'}，禁止原样重交）`
+          }
+        } else if (gw.error) {
+          gatewayFeedback = ` | ⚠️ 网关暂未确认(${clip(gw.error, 40)})，已转入异步裁决队列`
+        }
+      }
+
+      // 高信号 Peer 广播（背压限速/过载告警 与 反证破壁广播）
+      const senderId = agent?.session?.id
+      if (
+        (res.event.kind === 'deadend' || res.event.kind === 'finding' || nodeStatus === 'blocked')
+        && /(?:429|503|rate[\s-]?limit|too many requests|worker pool|connection reset|限速|连接池|过载|被打满)/i.test(text)
+      ) {
+        lifecycle.broadcastPeerAdvisory(
+          store.root,
+          senderId,
+          `[LCL 背压协同] 队友 (${res.event.worker} @ ${res.event.section}) 触发目标限速/连接池过载（${res.event.id}）：${clip(text, 100)}。请相关并发立即降速或换正交端口/路径，避免互相锁死。`,
+          'backpressure',
+          { summary: '目标过载背压广播' },
+        )
+      }
+      if (res.event.kind === 'refute' && outcome === 'broken') {
+        lifecycle.broadcastPeerAdvisory(
+          store.root,
+          senderId,
+          `[LCL 反证破壁] 队友 (${res.event.worker} @ ${res.event.section}) 已推翻死路 ${res.event.targetEventId ?? ''}（${res.event.id}）：${clip(text, 110)}。可立即沿此活路跟进。`,
+          `refute-broken:${res.event.targetEventId ?? res.event.id}`,
+          { section: res.event.section, summary: '死路破壁广播' },
+        )
+      }
 
       // Record cross-challenge pattern only when the campaign is AUTHORITATIVELY done.
-      if (res.goalReached && lifecycle.config.globalPatternsPath) {
+      const effectiveGoalReached = res.goalReached || gatewayGoalReached
+      if (effectiveGoalReached && lifecycle.config.globalPatternsPath) {
         const allEvents = store.readEventsSync()
         const fps = [...new Set(allEvents.flatMap((e) => e.tags))].slice(0, 10)
         const summary = scrubInline(
@@ -231,10 +383,13 @@ export function registerLclTools({
       }
 
       // 权威确认收口后才硬刹车；本地候选一律不触发。
-      let stopSummary = ''
-      if (res.goalReached) {
+      let stopSummary = gatewayFeedback
+      if (res.suspectedFlagHint) {
+        stopSummary += ` | 💡 检测到疑似交付物 ${res.suspectedFlagHint}，若确为目标 Flag 请调 lcl_write(kind="flag", flag="${res.suspectedFlagHint}", text="...") 提交裁决`
+      }
+      if (effectiveGoalReached) {
         const stopped = await lifecycle.triggerHardStop(store.root, agent)
-        stopSummary = ` | 🛑 已由权威确认收口并硬刹车（中止在跑干员=${stopped.abortedWorkers}），请直接汇报最终结果。`
+        stopSummary += ` | 🛑 已由权威确认收口并硬刹车（中止在跑干员=${stopped.abortedWorkers}），请直接汇报最终结果。`
       }
 
       if (res.closeoutDeniedReason) {
@@ -242,6 +397,9 @@ export function registerLclTools({
       }
       if (res.blockedDeniedReason) {
         stopSummary += ` | ⚠️ blocked 申报被拒：${res.blockedDeniedReason}`
+      }
+      if (res.envResetDeniedReason) {
+        return { ok: false, message: `⚠️ ${res.envResetDeniedReason}` }
       }
 
       if (res.duplicateFlag) {
@@ -318,7 +476,7 @@ export function registerLclTools({
 
       return {
         ok: true,
-        message: `已写入 ${res.event.id} (${res.event.kind} · [${res.event.section}])${kind === 'flag' ? ` · 本纪元已验收=${res.flagCount}` : ''}${res.isRealProgress ? ' · 计入进展' : ' · 不构成新进展'}${stopSummary}`,
+        message: `已写入 ${res.event.id} (${res.event.kind} · [${res.event.section}])${res.event.kind === 'flag' ? ` · 本纪元已验收=${gatewayFlagCount}` : ''}${res.isRealProgress ? ' · 计入进展' : ' · 不构成新进展'}${stopSummary}`,
       }
     },
   })
@@ -327,16 +485,30 @@ export function registerLclTools({
   ctx.tools.register({
     name: 'lcl_read',
     description:
-      '按需无损读取 LCL 共享介质：传入 section 原样展开并重新激活休眠区块；传入 refute_id 生成反证干员任务卡；'
-      + '传入 verify_brief=true 生成独立验收任务卡；传入 query 按关键词检索事件与同族 Pattern；传入 raw 读取 .lcl/raw/ 原始日志；全部省略则返回完整 state.md。',
+      '按需无损读取 LCL 共享介质：优先传伪协议 uri（如 lcl://world、lcl://leads、lcl://node/<id>、lcl://refute/<eXXX>、lcl://raw/list、lcl://raw/<文件>?pattern=<正则>#L1-L80）；'
+      + '也兼容 view/section/refute_id/query/raw 参数；省略参数返回完整 state.md。',
     parameters: {
       type: 'object',
       properties: {
+        uri: {
+          type: 'string',
+          description:
+            '推荐伪协议句柄：lcl://world | lcl://leads | lcl://node/<id> | lcl://section/<名> | lcl://raw/list | lcl://raw/<文件>?pattern=<正则>#L1-L80 | lcl://refute/<eXXX> | lcl://state。',
+        },
+        view: {
+          type: 'string',
+          enum: ['world', 'leads', 'node'],
+          description: '可选工作记忆视图：world=世界节点图，leads=全部未消费关键线索全文，node=指定节点与上游详情。',
+        },
+        node: { type: 'string', description: '配合 view="node" 使用，查看指定节点及其直接上游的无损记录。' },
         section: { type: 'string', description: '要原样展开并突触再激活的休眠/死路区块名（支持模糊匹配）。' },
         refute_id: { type: 'string', description: '为指定 deadend id（如 e004）生成可直接派单的反证子代理任务简报。' },
-        verify_brief: { type: 'boolean', description: '生成独立验收子代理任务卡（复现候选交付物）。' },
+        ...(bootExternal
+          ? {}
+          : { verify_brief: { type: 'boolean', description: '生成独立验收子代理任务卡（复现候选交付物）。' } }),
         query: { type: 'string', description: '按关键词搜索全部无损事件与跨题同族 Pattern。' },
-        raw: { type: 'string', description: '要读取的 .lcl/raw/ 相对路径。' },
+        raw: { type: 'string', description: '要读取的 .lcl/raw/ 相对路径（传 "list" 列出全部归档文件与行数）。' },
+        pattern: { type: 'string', description: '配合 raw 使用：按正则或子串在原始归档文件中检索命中行，避免将大文件整段塞入上下文。' },
         start_line: { type: 'integer', description: 'raw 起始行号（默认 1）。' },
         lines: { type: 'integer', description: 'raw 读取行数（默认 100，上限 200）。' },
         store: { type: 'string', description: '可选战役目录路径。' },
@@ -348,10 +520,54 @@ export function registerLclTools({
       const storePath = await registry.resolveStorePath(ctx, args?.store, exec?.agent, false)
       const store = new LclStore(storePath)
 
-      if (typeof args?.raw === 'string' && args.raw.trim()) {
-        const content = await store.readRaw(args.raw, {
-          startLine: typeof args.start_line === 'number' ? args.start_line : 1,
-          maxLines: typeof args.lines === 'number' ? args.lines : 100,
+      const resolvedArgs: any = { ...(args ?? {}) }
+      const rawUriInput =
+        (typeof args?.uri === 'string' && args.uri.trim())
+        || (typeof args?.raw === 'string' && /^lcl:\/\//i.test(args.raw.trim()) ? args.raw.trim() : '')
+        || (typeof args?.section === 'string' && /^lcl:\/\//i.test(args.section.trim()) ? args.section.trim() : '')
+        || (typeof args?.query === 'string' && /^lcl:\/\//i.test(args.query.trim()) ? args.query.trim() : '')
+      if (rawUriInput) {
+        const parsed = parseLclUri(rawUriInput)
+        if (!parsed) {
+          return { ok: false, message: `无法解析的 LCL URI: ${rawUriInput}` }
+        }
+        delete resolvedArgs.raw
+        delete resolvedArgs.view
+        delete resolvedArgs.node
+        delete resolvedArgs.section
+        delete resolvedArgs.refute_id
+        delete resolvedArgs.verify_brief
+        delete resolvedArgs.query
+        if (parsed.kind === 'world' || parsed.kind === 'leads') {
+          resolvedArgs.view = parsed.kind
+        } else if (parsed.kind === 'node') {
+          resolvedArgs.view = 'node'
+          resolvedArgs.node = parsed.node
+        } else if (parsed.kind === 'section') {
+          resolvedArgs.section = parsed.section
+        } else if (parsed.kind === 'refute') {
+          resolvedArgs.refute_id = parsed.refuteId
+        } else if (parsed.kind === 'verify') {
+          resolvedArgs.verify_brief = true
+        } else if (parsed.kind === 'query') {
+          resolvedArgs.query = parsed.query
+        } else if (parsed.kind === 'raw') {
+          resolvedArgs.raw = parsed.raw
+          if (parsed.pattern && !resolvedArgs.pattern) resolvedArgs.pattern = parsed.pattern
+          if (parsed.startLine !== undefined && typeof resolvedArgs.start_line !== 'number') {
+            resolvedArgs.start_line = parsed.startLine
+          }
+          if (parsed.maxLines !== undefined && typeof resolvedArgs.lines !== 'number') {
+            resolvedArgs.lines = parsed.maxLines
+          }
+        }
+      }
+
+      if (typeof resolvedArgs.raw === 'string' && resolvedArgs.raw.trim()) {
+        const content = await store.readRaw(resolvedArgs.raw, {
+          startLine: typeof resolvedArgs.start_line === 'number' ? resolvedArgs.start_line : 1,
+          maxLines: typeof resolvedArgs.lines === 'number' ? resolvedArgs.lines : 100,
+          ...(typeof resolvedArgs.pattern === 'string' && resolvedArgs.pattern.trim() ? { pattern: resolvedArgs.pattern } : {}),
         })
         return { ok: true, message: content }
       }
@@ -367,7 +583,7 @@ export function registerLclTools({
         meta,
         events,
         activeWorkers: lifecycle.getActiveWorkers(store.root),
-        expandedSections: lifecycle.getExpandedSections(store.root),
+        expandedSections: lifecycle.getExpandedSections(store.root, events.at(-1)?.seq),
         globalPatterns,
         hotEpochWindow: lifecycle.config.hotEpochWindow,
         verdicts: store.readVerdictsSync(),
@@ -375,12 +591,76 @@ export function registerLclTools({
         maxRefutesPerEpoch: lifecycle.config.maxRefutesPerEpoch,
       })
 
-      if (args?.verify_brief === true) {
+      if (resolvedArgs.view === 'world') {
+        return { ok: true, message: renderWorldMarkdown(compiled.world, compiled.effectiveMeta.goal) }
+      }
+
+      if (resolvedArgs.view === 'leads') {
+        const unconsumed = compiled.world.leads.filter((l) => l.status === 'unconsumed')
+        const consumed = compiled.world.leads.filter((l) => l.status !== 'unconsumed')
+        const lines: string[] = [
+          `# LCL 关键线索清单 (未消费=${unconsumed.length} · 已消化/失效=${consumed.length})`,
+          '',
+          '## 🔑 未消费关键线索（原文完整保留）',
+          ...(unconsumed.length
+            ? unconsumed.map((l) => `- ${l.id} [${l.nodeId} · ${l.kind}]: ${l.summary}${l.raw ? ` [lcl://raw/${l.raw}]` : ''}`)
+            : ['- （当前无未消费线索）']),
+        ]
+        if (consumed.length) {
+          lines.push('', '## 已消化 / 已关闭线索')
+          for (const l of consumed) {
+            lines.push(`- ${l.id} [${l.status} · ${l.nodeId}]: ${l.consumedNote ?? l.summary}`)
+          }
+        }
+        return { ok: true, message: lines.join('\n') }
+      }
+
+      if (resolvedArgs.view === 'node' && typeof resolvedArgs.node === 'string' && resolvedArgs.node.trim()) {
+        const targetLc = resolvedArgs.node.trim().toLowerCase()
+        const nodeObj =
+          compiled.world.nodes.find((n) => n.id.toLowerCase() === targetLc)
+          ?? compiled.world.nodes.find((n) => n.id.toLowerCase().includes(targetLc) || targetLc.includes(n.id.toLowerCase()))
+        if (!nodeObj) {
+          const avail = compiled.world.nodes.map((n) => n.id).join(', ')
+          return { ok: false, message: `未找到节点 "${resolvedArgs.node}"（可用节点: ${avail || '无'}）` }
+        }
+        lifecycle.markSectionExpanded(store.root, nodeObj.id, events.at(-1)?.seq ?? 0)
+        const relatedNodes = new Set<string>([nodeObj.id.toLowerCase()])
+        if (nodeObj.parentNodeId) relatedNodes.add(nodeObj.parentNodeId.toLowerCase())
+        const nodeCaps = compiled.world.capabilities.filter(
+          (c) => relatedNodes.has(c.nodeId.toLowerCase()) && c.status === 'active',
+        )
+        const nodeLeads = compiled.world.leads.filter(
+          (l) => relatedNodes.has(l.nodeId.toLowerCase()) && l.status === 'unconsumed',
+        )
+        const nodeEvents = events.filter(
+          (e) => (e.nodeId ?? e.section ?? 'general').toLowerCase() === nodeObj.id.toLowerCase(),
+        )
+        const lines: string[] = [
+          `# 节点详情: ${nodeObj.id} [${nodeObj.status}${nodeObj.parentNodeId ? ` ← 上游 ${nodeObj.parentNodeId}` : ''}]`,
+          '',
+          `## 🔑 相关未消费线索 (${nodeLeads.length})`,
+          ...(nodeLeads.length
+            ? nodeLeads.map((l) => `- ${l.id} [${l.nodeId}·${l.kind}]: ${l.summary}${l.raw ? ` [lcl://raw/${l.raw}]` : ''}`)
+            : ['- （无）']),
+          '',
+          `## 🧭 相关存活能力 (${nodeCaps.length})`,
+          ...(nodeCaps.length ? nodeCaps.map((c) => `- ${c.id} [${c.nodeId}]: ${c.summary}`) : ['- （无）']),
+          '',
+          `## 📜 本节点事件记录 (${nodeEvents.length})`,
+          ...nodeEvents.map(
+            (e) => `- ${e.id} (${e.kind} · ${e.worker}): ${e.text}${e.raw ? ` [lcl://raw/${e.raw}]` : ''}`,
+          ),
+        ]
+        return { ok: true, message: lines.join('\n') }
+      }
+
+      if (resolvedArgs.verify_brief === true) {
         return { ok: true, message: buildVerifierBrief(compiled) }
       }
 
-      if (typeof args?.refute_id === 'string' && args.refute_id.trim()) {
-        const tid = args.refute_id.trim().toLowerCase()
+      if (typeof resolvedArgs.refute_id === 'string' && resolvedArgs.refute_id.trim()) {
+        const tid = resolvedArgs.refute_id.trim().toLowerCase()
         const target = [
           ...compiled.pendingRefutes,
           ...compiled.inconclusiveDeadEnds,
@@ -394,8 +674,8 @@ export function registerLclTools({
         return { ok: true, message: buildRefuterBrief(target, rawSnippet) }
       }
 
-      if (typeof args?.section === 'string' && args.section.trim()) {
-        const targetSec = args.section.trim().toLowerCase().replace(/^#/, '')
+      if (typeof resolvedArgs.section === 'string' && resolvedArgs.section.trim()) {
+        const targetSec = resolvedArgs.section.trim().toLowerCase().replace(/^#/, '')
         const exact = compiled.sections.find((s) => s.section.toLowerCase() === targetSec)
         const fuzzy =
           exact
@@ -404,18 +684,18 @@ export function registerLclTools({
           const avail = compiled.sections.map((s) => s.section).join(', ')
           return { ok: false, message: `未找到区块 "${targetSec}"（可用区块: ${avail || '无'}）` }
         }
-        lifecycle.markSectionExpanded(store.root, fuzzy.section)
+        lifecycle.markSectionExpanded(store.root, fuzzy.section, events.at(-1)?.seq ?? 0)
         const lines = [
           `# [已突触再激活 · 无损全文] #${fuzzy.section} (${fuzzy.events.length} 条原始事件 · ${fuzzy.status})`,
           ...fuzzy.events.map(
-            (e) => `- ${e.id} (${e.kind}${e.outcome ? `:${e.outcome}` : ''}${e.verifyOutcome ? `:${e.verifyOutcome}` : ''} · ${e.worker} · ${e.ts}): ${e.text}${e.raw ? ` [raw:${e.raw}]` : ''}`,
+            (e) => `- ${e.id} (${e.kind}${e.outcome ? `:${e.outcome}` : ''}${e.verifyOutcome ? `:${e.verifyOutcome}` : ''} · ${e.worker} · ${e.ts}): ${e.text}${e.raw ? ` [lcl://raw/${e.raw}]` : ''}`,
           ),
         ]
         return { ok: true, message: lines.join('\n') }
       }
 
-      if (typeof args?.query === 'string' && args.query.trim()) {
-        const q = args.query.trim().toLowerCase()
+      if (typeof resolvedArgs.query === 'string' && resolvedArgs.query.trim()) {
+        const q = resolvedArgs.query.trim().toLowerCase()
         const hits = events.filter(
           (e) =>
             e.text.toLowerCase().includes(q)
@@ -425,9 +705,9 @@ export function registerLclTools({
         const patHits = globalPatterns.filter(
           (p) => p.summary.toLowerCase().includes(q) || p.fingerprints.some((f) => f.includes(q)),
         )
-        const lines: string[] = [`# LCL 无损检索: "${args.query}" (命中 ${hits.length} 事件 / ${patHits.length} 同族Pattern)`]
+        const lines: string[] = [`# LCL 无损检索: "${resolvedArgs.query}" (命中 ${hits.length} 事件 / ${patHits.length} 同族Pattern)`]
         for (const e of hits.slice(-20)) {
-          lines.push(`- ${e.id} [${e.section}] (${e.kind}): ${e.text}${e.raw ? ` [raw:${e.raw}]` : ''}`)
+          lines.push(`- ${e.id} [${e.section}] (${e.kind}): ${e.text}${e.raw ? ` [lcl://raw/${e.raw}]` : ''}`)
         }
         for (const p of patHits.slice(0, 5)) {
           lines.push(`- [🧬 ${p.challenge}] (${p.fingerprints.join(', ')}): ${p.summary}`)
@@ -436,6 +716,190 @@ export function registerLclTools({
       }
 
       return { ok: true, message: renderStateMarkdown(compiled) }
+    },
+  })
+
+  // Tool 3: lcl_shell — campaign-scoped persistent shared PTY shell pool
+  ctx.tools.register({
+    name: 'lcl_shell',
+    description:
+      '战役级共享持久 Shell 池（不随单个干员退出关闭，全团可无缝接管）：'
+      + 'open 启动交互 bash 或长驻命令（反弹监听/SSH/代理隧道）；exec 向共享 Shell 发命令并等待输出；'
+      + 'read 读取滚动输出；signal 发送 ctrl-c/ctrl-d/ctrl-z/SIGTERM/SIGKILL；list 列出当前战役所有共享 Shell；close 关闭指定 Shell。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['open', 'exec', 'read', 'signal', 'list', 'close'],
+          description: '操作类型。',
+        },
+        id: { type: 'string', description: '目标共享 Shell ID（如 sh-web、sh-1；exec/read/signal/close 必填）。' },
+        name: { type: 'string', description: 'action="open" 时的可读名称（如 sh-web、tunnel-1080）。' },
+        node: { type: 'string', description: 'action="open" 时关联的目标节点名。' },
+        command: { type: 'string', description: 'action="open" 时启动的长驻命令；省略则打开持久化交互 bash。' },
+        input: { type: 'string', description: 'action="exec" 时向 Shell 输入的命令或交互内容。' },
+        newline: { type: 'boolean', description: 'action="exec" 时是否自动追加回车（默认 true）。' },
+        wait_ms: { type: 'integer', description: '等待输出窗口（毫秒；exec 默认 8000，open 默认 1200，上限 600000）。' },
+        idle_ms: { type: 'integer', description: '输出静默收敛判定窗口（毫秒；默认 800）。' },
+        signal: {
+          type: 'string',
+          enum: ['ctrl-c', 'ctrl-d', 'ctrl-z', 'SIGTERM', 'SIGKILL'],
+          description: 'action="signal" 时发送的信号。',
+        },
+        tail_lines: { type: 'integer', description: 'action="read" 时读取末尾行数（默认 80，上限 300）。' },
+        summary: { type: 'string', description: 'action="open" 时的一句话立足点说明（展示在看板）。' },
+        store: { type: 'string', description: '可选战役目录路径（通常省略自动绑定）。' },
+      },
+      required: ['action'],
+    },
+    output: textOut(),
+    isConcurrencySafe: () => true,
+    async execute(args: any, exec: any) {
+      const agent = exec?.agent
+      const action = String(args?.action ?? '').trim().toLowerCase()
+      const storePath = await registry.resolveStorePath(ctx, args?.store, agent, false)
+      noteKnownLclRoot(storePath)
+      const worker = registry.workerOf(ctx, agent)
+      const cwd = ctx?.workingDirectory?.get?.(agent?.session) ?? process.cwd()
+
+      if (action === 'list') {
+        const list = lifecycle.shellPool.list(storePath)
+        if (list.length === 0) {
+          return { ok: true, message: '当前战役暂无共享 Shell。可用 lcl_shell(action="open", name="...") 启动。' }
+        }
+        const lines = list.map((s) => {
+          const nodeTag = s.node ? ` · node=${s.node}` : ''
+          const cmdTag = s.summary || s.command || 'interactive bash'
+          const tail = s.lastLine ? ` | 最近: ${s.lastLine}` : ''
+          return `- ${s.id} [${s.status}${nodeTag} · by ${s.createdBy}]: ${cmdTag}${tail}`
+        })
+        return { ok: true, message: `# 战役共享 Shell (${list.length})\n${lines.join('\n')}` }
+      }
+
+      if (action === 'open') {
+        const res = await lifecycle.shellPool.open(storePath, {
+          ...(typeof args?.name === 'string' && args.name.trim() ? { name: args.name } : {}),
+          ...(typeof args?.node === 'string' && args.node.trim() ? { node: args.node } : {}),
+          ...(typeof args?.command === 'string' && args.command.trim() ? { command: args.command } : {}),
+          ...(typeof args?.summary === 'string' && args.summary.trim() ? { summary: args.summary } : {}),
+          ...(typeof args?.wait_ms === 'number' ? { waitMs: args.wait_ms } : {}),
+          ...(typeof args?.idle_ms === 'number' ? { idleMs: args.idle_ms } : {}),
+          cwd,
+          worker,
+        })
+        if (agent) registry.bind(ctx, agent, storePath)
+        lifecycle.noteShellActivity(storePath, agent?.session?.id)
+        if (res.view.status === 'alive') {
+          lifecycle.broadcastPeerAdvisory(
+            storePath,
+            agent?.session?.id,
+            `[LCL 共享 Shell 就绪] 队友已启动共享 Shell ${res.view.id}${res.view.node ? ` (${res.view.node})` : ''}，可直接调用 lcl_shell(action="exec", id="${res.view.id}") 复用，无需重复建立连接。`,
+            `shell-open:${res.view.id}`,
+            { ...(res.view.node ? { section: res.view.node } : {}), summary: '共享 Shell 就绪广播' },
+          )
+        }
+        const out = res.output.trim() ? res.output : '(已启动，暂无初始输出)'
+        return {
+          ok: true,
+          message: `已启动共享 Shell ${res.view.id} [${res.view.status}${res.view.node ? ` · ${res.view.node}` : ''}]\n${out}`,
+        }
+      }
+
+      if (action === 'exec') {
+        const id = String(args?.id ?? '').trim()
+        const input = String(args?.input ?? '')
+        const res = await lifecycle.shellPool.exec(storePath, id, {
+          input,
+          ...(typeof args?.newline === 'boolean' ? { newline: args.newline } : {}),
+          ...(typeof args?.wait_ms === 'number' ? { waitMs: args.wait_ms } : {}),
+          ...(typeof args?.idle_ms === 'number' ? { idleMs: args.idle_ms } : {}),
+          worker,
+        })
+        if (agent) registry.bind(ctx, agent, storePath)
+        lifecycle.noteShellActivity(storePath, agent?.session?.id)
+        const statusNote = res.timedOut ? ' · 等待窗口到期（命令仍在后台运行，可继续 exec 或 read）' : ''
+        const out = res.output.trim() ? res.output : '(无新增输出)'
+        return {
+          ok: true,
+          message: `[${res.view.id} · ${res.view.status}${statusNote}]\n${out}`,
+        }
+      }
+
+      if (action === 'read') {
+        const id = String(args?.id ?? '').trim()
+        const res = lifecycle.shellPool.read(storePath, id, {
+          ...(typeof args?.tail_lines === 'number' ? { tailLines: args.tail_lines } : {}),
+        })
+        const out = res.output.trim() ? res.output : '(暂无输出记录)'
+        return { ok: true, message: `[${res.view.id} · ${res.view.status}]\n${out}` }
+      }
+
+      if (action === 'signal') {
+        const id = String(args?.id ?? '').trim()
+        const rawSig = String(args?.signal ?? 'ctrl-c') as SharedShellSignal
+        const valid = new Set<SharedShellSignal>(['ctrl-c', 'ctrl-d', 'ctrl-z', 'SIGTERM', 'SIGKILL'])
+        const sig: SharedShellSignal = valid.has(rawSig) ? rawSig : 'ctrl-c'
+        const res = await lifecycle.shellPool.signal(storePath, id, sig)
+        const out = res.output.trim() ? `\n${res.output}` : ''
+        return { ok: true, message: `已向 ${res.view.id} 发送 ${sig} [${res.view.status}]${out}` }
+      }
+
+      if (action === 'close') {
+        const id = String(args?.id ?? '').trim()
+        await lifecycle.shellPool.close(storePath, id)
+        return { ok: true, message: `已关闭并清理共享 Shell ${id}` }
+      }
+
+      return { ok: false, message: `未知 action: "${action}"（可选 open/exec/read/signal/list/close）` }
+    },
+  })
+
+  // Tool 4: lcl_eval — campaign-scoped persistent Python 3 REPL
+  ctx.tools.register({
+    name: 'lcl_eval',
+    description:
+      '战役级持久化 Python 3 REPL：同一 session 内跨步保留内存变量、HTTP Session、加解密上下文与复杂解析函数，'
+      + '零 bash 引号转义摩擦；超长输出（>7KB）自动无损归档到 .lcl/raw/。',
+    parameters: {
+      type: 'object',
+      properties: {
+        code: { type: 'string', description: '要执行的 Python 3 代码（末尾表达式会自动回显 repr 值）。' },
+        session: { type: 'string', description: '可选 REPL 会话名（默认 "default"；按主题命名可并发保留多个上下文）。' },
+        reset: { type: 'boolean', description: '可选先清空该 REPL 会话变量再执行。' },
+        timeout_ms: { type: 'integer', description: '可选执行超时毫秒数（默认 30000，上限 300000）。' },
+        store: { type: 'string', description: '可选战役目录路径（通常省略自动绑定）。' },
+      },
+      required: ['code'],
+    },
+    output: textOut(),
+    isConcurrencySafe: () => true,
+    async execute(args: any, exec: any) {
+      const agent = exec?.agent
+      const code = String(args?.code ?? '')
+      if (!code.trim()) return { ok: false, message: 'lcl_eval 需要非空 code' }
+      const storePath = await registry.resolveStorePath(ctx, args?.store, agent, false)
+      noteKnownLclRoot(storePath)
+      const cwd = ctx?.workingDirectory?.get?.(agent?.session) ?? process.cwd()
+      const res = await lifecycle.evalPool.eval(storePath, {
+        code,
+        ...(typeof args?.session === 'string' && args.session.trim() ? { session: args.session } : {}),
+        ...(args?.reset === true ? { reset: true } : {}),
+        ...(typeof args?.timeout_ms === 'number' ? { timeoutMs: args.timeout_ms } : {}),
+        cwd,
+      })
+      if (agent) registry.bind(ctx, agent, storePath)
+      lifecycle.noteEvalActivity(storePath, agent?.session?.id)
+      const parts: string[] = []
+      if (res.stdout) parts.push(res.stdout.trimEnd())
+      if (res.result !== undefined) parts.push(`=> ${res.result}`)
+      if (res.stderr) parts.push(`[stderr]\n${res.stderr.trimEnd()}`)
+      if (res.error) parts.push(`[error]\n${res.error.trimEnd()}`)
+      const body = parts.join('\n') || '(执行完成，无输出)'
+      return {
+        ok: res.ok,
+        message: `[eval:${res.session}${res.rawFile ? ` · raw:${res.rawFile}` : ''}]\n${body}`,
+      }
     },
   })
 }

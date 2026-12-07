@@ -111,8 +111,8 @@ export function contextPercentCompat(ctx: any, session: any): number | null {
 
 export function abortChildAgent(ctx: any, childId: string, rootAgent: any): boolean {
   let attempted = false
-  const subagents = ctx?.get?.('subagents') ?? ctx?.root?.get?.('subagents')
-  const agents = ctx?.get?.('agents') ?? ctx?.root?.get?.('agents')
+  const subagents = getSubagentsRegistry(ctx)
+  const agents = getAgentsRegistry(ctx)
   if (subagents && typeof subagents.interrupt === 'function' && rootAgent) {
     try {
       subagents.interrupt(childId, { kind: 'ancestor', agent: rootAgent })
@@ -136,4 +136,87 @@ export function abortChildAgent(ctx: any, childId: string, rootAgent: any): bool
     // ignore
   }
   return attempted
+}
+
+/**
+ * LCL 真正依赖宿主内核的能力只有 6 个接缝。把接缝写在这里（而不是散落到
+ * lifecycle / effort / registry）是 v1.4 的核心约束：LCL 业务逻辑永远不直接
+ * 触碰 `ctx.get(...)`，未来接入其它内核（例如 Pi）只需替换本文件的实现。
+ */
+export interface LclHostAdapter {
+  /** 1. 工具注册与执行前拦截（超时钳制 / 禁区 / 收口锁）。 */
+  tools: {
+    register: (tool: any) => void
+    guard: (fn: (exec: any) => string | undefined) => void
+  }
+  /** 2. 静态角色 Prompt 与每步动态看板/恢复注入。 */
+  prompt: {
+    section: (spec: any) => void
+    context: (spec: any) => void
+  }
+  /** 3. 无人值守续航拦截（防早停）。 */
+  lifecycle: {
+    onTurnStopping: (payload: any) => Promise<void>
+  }
+  /** 4. 中途引导、动态思考档位与取消。 */
+  agentControl: {
+    steer: (agent: any, text: string, options?: { sourceKind?: string; summary?: string }) => Promise<boolean>
+    inject: (agent: any, text: string, options?: { sourceKind?: string; summary?: string }) => Promise<boolean>
+    cancel: (agent: any, childId: string) => boolean
+  }
+  /** 5. 多 Agent 调度树（唯一需要自建的差异项）。 */
+  multiAgent: {
+    agents: any
+    subagents: any
+    agentById: (id: string | undefined) => any
+    withoutInitiator: <T>(operation: () => T) => T
+  }
+  /** 6. 上下文压力与压缩感知。 */
+  contextPressure: {
+    percent: (session: any) => number | null
+  }
+}
+
+/** `ctx.agents` 注册表（根树或作用域树均可）。 */
+export function getAgentsRegistry(ctx: any): any {
+  try {
+    return ctx?.get?.('agents') ?? ctx?.root?.get?.('agents')
+  } catch {
+    return undefined
+  }
+}
+
+/** `ctx.subagents` 注册表（根树或作用域树均可）。 */
+export function getSubagentsRegistry(ctx: any): any {
+  try {
+    return ctx?.get?.('subagents') ?? ctx?.root?.get?.('subagents')
+  } catch {
+    return undefined
+  }
+}
+
+/** 按会话 id 取实时 agent；缺失或宿主未挂载时返回 undefined。 */
+export function getAgentById(ctx: any, id: string | undefined): any {
+  if (!id) return undefined
+  try {
+    return getAgentsRegistry(ctx)?.get?.(id)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 在「无发起方」作用域内执行一段异步工作。
+ *
+ * DSH 的 `AsyncLocalStorage` 发起方归因会把当前 agent 串到后台任务上，
+ * 导致后台驱动看起来像该 agent 自己发起的工作。官方 `goal-round-driver`
+ * 的做法是包一层 `ctx.agents.withoutInitiator(...)`；宿主没有该能力时
+ * （单元测试替身、其它内核）直接执行。
+ */
+export function withoutInitiatorCompat<T>(ctx: any, operation: () => T): T {
+  const agents = getAgentsRegistry(ctx)
+  if (agents && typeof agents.withoutInitiator === 'function') {
+    return agents.withoutInitiator(operation)
+  }
+  return operation()
 }

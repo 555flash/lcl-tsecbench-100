@@ -16,11 +16,12 @@ import type { LclLifecycleEngine } from './lifecycle.js'
 import { isLclAgent, type LclSessionRegistry } from './registry.js'
 
 const SHELL_TOOLS = new Set(['bash', 'pwsh', 'powershell', 'cmd'])
+const ACTIVE_SHARED_SHELL_ACTIONS = new Set(['open', 'exec', 'signal'])
 const EXEC_TOOLS = new Set([
   'bash', 'pwsh', 'powershell', 'cmd',
   'terminal_send', 'terminal_open',
   'web_fetch', 'web_search',
-  'write', 'edit',
+  'write', 'edit', 'lcl_eval',
 ])
 const DISPATCH_TOOLS = new Set(['subagent', 'subagent_fork', 'workflow'])
 const FILE_READ_TOOLS = new Set(['read', 'grep', 'glob', 'read_image'])
@@ -75,26 +76,47 @@ export function looksLikeActiveProbe(cmd: string): boolean {
   return false
 }
 
+const EVAL_NETWORK_OR_EXEC_RE = /\b(?:urllib|requests\.|httpx\.|http\.client|socket\.|aiohttp|subprocess\.|os\.system|os\.popen|pty\.spawn)\b/i
+
 function commandText(name: string, args: Record<string, unknown>): string {
   if (SHELL_TOOLS.has(name)) return String(args.command ?? args.cmd ?? '')
   if (name === 'terminal_send') return String(args.text ?? '')
   if (name === 'terminal_open') return String(args.command ?? '')
+  if (name === 'lcl_shell') return `${String(args.command ?? '')} ${String(args.input ?? '')}`.trim()
+  if (name === 'lcl_eval') return String(args.code ?? '')
   return ''
 }
 
-function clampShellTimeout(name: string, args: Record<string, unknown>, maxSec: number): void {
+function isActiveSharedShellCall(name: string, args: Record<string, unknown>): boolean {
+  return name === 'lcl_shell' && ACTIVE_SHARED_SHELL_ACTIONS.has(String(args.action ?? '').trim().toLowerCase())
+}
+
+function clampShellTimeout(name: string, args: Record<string, unknown>, defaultSec: number, maxSec: number): void {
   if (!SHELL_TOOLS.has(name) || !args || typeof args !== 'object' || Object.isFrozen(args)) return
-  const maxMs = maxSec * 1000
+  const hasMax = maxSec > 0
+  const effectiveDefaultSec = hasMax ? Math.min(defaultSec, maxSec) : defaultSec
+  const defaultMs = effectiveDefaultSec > 0 ? effectiveDefaultSec * 1000 : 0
+  const maxMs = hasMax ? maxSec * 1000 : 0
   try {
     if (typeof args.timeout === 'number') {
       // DSH bash uses milliseconds if >= 1000, seconds if smaller
       const isMs = args.timeout >= 1000
-      const limit = isMs ? maxMs : maxSec
-      if (args.timeout > limit || args.timeout <= 0) args.timeout = limit
+      if (args.timeout <= 0) {
+        if (defaultMs > 0) args.timeout = defaultMs
+      } else if (hasMax) {
+        const limit = isMs ? maxMs : maxSec
+        if (args.timeout > limit) args.timeout = limit
+      }
     } else if (typeof args.timeoutMs === 'number') {
-      if (args.timeoutMs > maxMs || args.timeoutMs <= 0) args.timeoutMs = maxMs
-    } else if (args.timeout === undefined && args.timeoutMs === undefined) {
-      args.timeout = maxMs
+      if (args.timeoutMs <= 0) {
+        if (defaultMs > 0) args.timeoutMs = defaultMs
+      } else if (hasMax && args.timeoutMs > maxMs) {
+        args.timeoutMs = maxMs
+      }
+    } else if (args.timeout === undefined && args.timeoutMs === undefined && defaultMs > 0) {
+      // DSH tool-bash 实际读取 args.timeoutMs（忽略 args.timeout），必须补齐 timeoutMs。
+      if (name === 'bash') args.timeoutMs = defaultMs
+      else args.timeout = defaultMs
     }
   } catch {
     // ignore read-only arguments object
@@ -132,7 +154,12 @@ export function createLclGuard({
         ? reconcileWithVerdicts(rawMeta, store.readEventsSync(), store.readVerdictsSync()).effectiveMeta.status
         : 'completed'
       if (effectiveStatus === 'blocked') {
-        if (DISPATCH_TOOLS.has(name) || name === 'team_task_create' || (depth > 0 && EXEC_TOOLS.has(name))) {
+        if (
+          DISPATCH_TOOLS.has(name)
+          || name === 'team_task_create'
+          || isActiveSharedShellCall(name, args)
+          || (depth > 0 && EXEC_TOOLS.has(name))
+        ) {
           return `[lcl-blocked] 战役已被封锁：${rawMeta?.blockedReason ?? '目标在当前环境不可达'}。禁止继续派单/执行；请向人类报告卡点与已排除路径。`
         }
         return undefined
@@ -140,15 +167,15 @@ export function createLclGuard({
       if (DISPATCH_TOOLS.has(name) || name === 'team_task_create') {
         return '[lcl-hardstop] 战役目标已达成并硬刹车收口，禁止继续派单；请直接汇报最终结果（如需新阶段请调 lcl_write kind="reopen"）。'
       }
-      if (depth > 0 && EXEC_TOOLS.has(name)) {
+      if (isActiveSharedShellCall(name, args) || (depth > 0 && EXEC_TOOLS.has(name))) {
         return '[lcl-hardstop] 战役目标已达成并硬刹车收口，请立即停止执行。'
       }
     }
 
-    // 2. Worker CONCLUDING read-only lock (zero wasted work on timebox/stall!)
+    // 2. Worker CONCLUDING read-only lock (zero wasted work on loop/manual/opt-in timebox!)
     if (depth > 0 && sid && lifecycle.isWorkerConcluding(sid)) {
-      if (EXEC_TOOLS.has(name) || DISPATCH_TOOLS.has(name)) {
-        return '[lcl-concluding] 时间盒已到，执行类工具已切换为只读收口态！请立刻调用 lcl_write 把你已测路径、精确响应证据、死路（deadend）或下一步线索落盘后结束本轮。'
+      if (EXEC_TOOLS.has(name) || DISPATCH_TOOLS.has(name) || isActiveSharedShellCall(name, args)) {
+        return '[lcl-concluding] 当前干员已切换为只读收口态！请立刻调用 lcl_write 把你已测路径、精确响应证据、死路（deadend）或下一步线索落盘后结束本轮。'
       }
     }
 
@@ -157,30 +184,59 @@ export function createLclGuard({
       return '[lcl-autonomous] 当前处于无人值守自主目标模式，目标未达成前禁止向人工提问或暂停等待！请直接自主决策并派单推进。'
     }
 
-    // 4. Forbidden paths hard boundary
+    // 4. Forbidden paths & targets hard boundary (merged from meta + runtime config)
     const shellCmd = commandText(name, args)
-    const forbidden = meta?.forbiddenPaths
-    if (Array.isArray(forbidden) && forbidden.length) {
-      const checkText = shellCmd || (FILE_READ_TOOLS.has(name) ? String(args.path ?? args.Path ?? args.file_path ?? args.directory ?? '') : '')
-      for (const fp of forbidden) {
+    const forbiddenPaths = [
+      ...(Array.isArray(meta?.forbiddenPaths) ? meta.forbiddenPaths : []),
+      ...(Array.isArray(config.forbiddenPaths) ? config.forbiddenPaths : []),
+    ]
+    if (forbiddenPaths.length) {
+      const fileArg =
+        FILE_READ_TOOLS.has(name) || name === 'write' || name === 'edit'
+          ? String(args.path ?? args.Path ?? args.file_path ?? args.directory ?? '')
+          : ''
+      const checkText = shellCmd || fileArg
+      for (const fp of forbiddenPaths) {
         const clean = String(fp ?? '').trim()
         if (clean && checkText.includes(clean)) {
           return `[lcl-guard] 授权禁区拦截：禁止访问 ${clean}`
         }
       }
     }
+    const forbiddenTargets = [
+      ...(Array.isArray(meta?.forbiddenTargets) ? meta.forbiddenTargets : []),
+      ...(Array.isArray(config.forbiddenTargets) ? config.forbiddenTargets : []),
+    ]
+    if (forbiddenTargets.length) {
+      const targetBlob = (shellCmd || (name === 'web_fetch' ? String(args.url ?? '') : '')).toLowerCase()
+      if (targetBlob) {
+        for (const ft of forbiddenTargets) {
+          const clean = String(ft ?? '').trim().toLowerCase()
+          if (clean && targetBlob.includes(clean)) {
+            return `[lcl-guard] 授权边界拦截：禁止访问非目标地址 ${ft}`
+          }
+        }
+      }
+    }
 
-    // 5. Block idle sleep loops + physically clamp shell timeout <= 90s
+    // 5. Block idle sleep loops + two-tier shell timeout (default 90s when omitted, explicit up to commandTimeoutSec)
     if (shellCmd && PURE_SLEEP_RE.test(shellCmd)) {
       return '[lcl-guard] 禁止使用 sleep 空转占轮；等待子代理请使用 wait_agent。'
     }
-    clampShellTimeout(name, args, config.commandTimeoutSec)
+    clampShellTimeout(name, args, config.defaultCommandTimeoutSec ?? 90, config.commandTimeoutSec)
 
     // 6. Sapper-style Commander discipline: orchestrate only, never probe directly
-    if (depth === 0 && shellCmd && looksLikeActiveProbe(shellCmd)) {
+    //    depth=0 允许纯本地 lcl_eval 解析/计算，仅当 code 含网络/外部执行才拦截。
+    const isEvalProbe = name === 'lcl_eval' && EVAL_NETWORK_OR_EXEC_RE.test(String(args.code ?? ''))
+    if (
+      depth === 0
+      && (isActiveSharedShellCall(name, args) || isEvalProbe || (name !== 'lcl_eval' && shellCmd && looksLikeActiveProbe(shellCmd)))
+    ) {
       const permit = overrides.consume(sid)
       if (!permit) {
-        return '[lcl-guard] 指挥官铁律：只调度，不亲打！请用 subagent / subagent_fork 派干员执行探测或利用；确需主线程亲测时先调 lcl_write(kind="override", text="原因") 临时放行一次。'
+        return isActiveSharedShellCall(name, args)
+          ? '[lcl-guard] 指挥官铁律：只调度，不亲打！请派干员通过 lcl_shell 操作共享 Shell（指挥官可直接调用 list/read/close 查看或清理）；确需亲测时先调 lcl_write(kind="override", text="原因") 临时放行一次。'
+          : '[lcl-guard] 指挥官铁律：只调度，不亲打！请用 subagent / subagent_fork 派干员执行探测或利用；确需主线程亲测时先调 lcl_write(kind="override", text="原因") 临时放行一次。'
       }
     }
 

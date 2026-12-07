@@ -1,6 +1,6 @@
 {
   "name": "dsh-preset-lcl",
-  "version": "0.2.0",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
   "main": "index.js",
@@ -17,6 +17,7 @@
     "build": "tsc && node scripts/build-client.mjs",
     "sync:dsh": "node scripts/sync-dsh.mjs",
     "test:mount": "node test/mount-check.mjs",
+    "test:mount:minimal": "node test/mount-check.mjs --minimal",
     "test": "npm run build && node --check index.js && node --check ui-host.js && node --test test/*.test.mjs"
   },
   "description": "LCL (Link Connect Liquid) — 极简零摩擦 DSH 自主攻防编排框架：生命之海神经元上下文生命周期管理、Sapper 式指挥官编排、死路洁净反证子代理、3 态物理生命周期与无人值守目标续航。",
@@ -28,6 +29,7 @@
     "dist/**/*.d.ts",
     "dist/ui/bg/*.mp4",
     "cordis.patch.yml",
+    "cordis.minimal.patch.yml",
     "locale/*.json",
     "icon.svg",
     "README.md"

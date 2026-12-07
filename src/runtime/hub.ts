@@ -1,7 +1,7 @@
 /**
  * src/runtime/hub.ts — 进程内运行时桥接（连接 lcl-native 作战内核与 lcl-ui-host 生命之海可视化服务端）。
  */
-import type { ActiveWorkerView } from '../memory/types.js'
+import type { ActiveWorkerView, ResidentWorkerView, SharedShellView } from '../memory/types.js'
 import type { LclLifecycleEngine } from './lifecycle.js'
 import { canonicalRoot, type LclSessionRegistry } from './registry.js'
 
@@ -67,6 +67,26 @@ export function listLiveLclWorkers(storeRoot?: string | null): ActiveWorkerView[
   for (const inst of getHub().instances.values()) {
     for (const w of inst.lifecycle.getActiveWorkers(storeRoot)) {
       out.set(w.id, w)
+    }
+  }
+  return [...out.values()]
+}
+
+export function listLiveLclShells(storeRoot?: string | null): SharedShellView[] {
+  const out = new Map<string, SharedShellView>()
+  for (const inst of getHub().instances.values()) {
+    for (const sh of inst.lifecycle.getSharedShells(storeRoot)) {
+      out.set(sh.id, sh)
+    }
+  }
+  return [...out.values()]
+}
+
+export function listResidentLclWorkers(storeRoot?: string | null): ResidentWorkerView[] {
+  const out = new Map<string, ResidentWorkerView>()
+  for (const inst of getHub().instances.values()) {
+    for (const r of inst.lifecycle.getResidentWorkers(storeRoot)) {
+      out.set(r.id, r)
     }
   }
   return [...out.values()]

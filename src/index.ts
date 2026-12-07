@@ -2,8 +2,11 @@
  * dsh-preset-lcl — LCL (Link Connect Liquid / Lossless Context Layer) 极简自主攻防编排插件入口。
  */
 import path from 'node:path'
+import { LclStore } from './memory/store.js'
 import { DEFAULT_LCL_CONFIG, type LclConfig } from './memory/types.js'
-import { renderLclPersonaPrefix, renderLclPersonaSuffix } from './prompts.js'
+import { type LclPromptContext, renderLclPersonaPrefix, renderLclPersonaSuffix } from './prompts.js'
+import { delegationDepthOf, getAgentById } from './runtime/dsh-adapter.js'
+import { classifyWorkerRole } from './runtime/effort.js'
 import { createLclGuard, OverrideTracker } from './runtime/guard.js'
 import { noteKnownLclRoot, registerLclRuntime } from './runtime/hub.js'
 import { LclLifecycleEngine } from './runtime/lifecycle.js'
@@ -18,11 +21,19 @@ export {
   appendCrossPattern,
   extractFlagValue,
   evaluateCampaignClosure,
+  evaluateCampaignMomentum,
   type CampaignClosureResult,
+  type CampaignMomentumResult,
 } from './memory/store.js'
+export {
+  submitToVerdictGateway,
+  type VerdictGatewayRequest,
+  type VerdictGatewayResponse,
+} from './memory/verdict-gateway.js'
 export {
   compileSynapticMemory,
   renderBoard,
+  renderRecoverySnapshot,
   renderStateMarkdown,
   extractTags,
   inferSection,
@@ -30,21 +41,57 @@ export {
   sanitizePatternText,
   extractPatternFingerprints,
 } from './memory/synapse.js'
+export { projectWorkingState, renderWorldMarkdown } from './memory/world.js'
+export { parseLclUri, type ParsedLclUri } from './memory/uri.js'
 export {
   classifyDeadEnd,
   buildRefuterBrief,
   buildVerifierBrief,
   isRefuterWorkerName,
   isVerifierWorkerName,
+  extractTargetDeadEndId,
 } from './runtime/refuter.js'
 export { createLclGuard, OverrideTracker, looksLikeActiveProbe } from './runtime/guard.js'
 export { LclLifecycleEngine, CompactionRecoveryTracker } from './runtime/lifecycle.js'
+export {
+  LclAgentDriver,
+  isReentrancyRejection,
+  type LclDriverTask,
+  type LclDriverOptions,
+} from './runtime/driver.js'
+export {
+  getAgentById,
+  getAgentsRegistry,
+  getSubagentsRegistry,
+  withoutInitiatorCompat,
+  type LclHostAdapter,
+} from './runtime/dsh-adapter.js'
+export { WorkerLoopDetector, normalizeToolAction } from './runtime/loop-detector.js'
 export { LclSessionRegistry, isLclAgent, isStrictLclAgent, canonicalRoot, LCL_PRESET_ID } from './runtime/registry.js'
 export { classifyWorkerRole, desiredEffortForRole, pickEffort, clearEffortCache } from './runtime/effort.js'
-export { renderLclPersonaPrefix, renderLclPersonaSuffix } from './prompts.js'
+export { LclShellPool, type SharedShellSignal } from './runtime/shell-pool.js'
+export { LclEvalPool, type EvalExecutionResult } from './runtime/eval-pool.js'
+export { renderLclPersonaPrefix, renderLclPersonaSuffix, type LclPromptContext } from './prompts.js'
 
 export const name = 'lcl-native'
 export const inject = ['tools', 'workingDirectory']
+
+function parseEnvList(envVal: string | undefined, configList?: unknown): string[] | undefined {
+  const out = new Set<string>()
+  if (Array.isArray(configList)) {
+    for (const item of configList) {
+      const s = String(item ?? '').trim()
+      if (s) out.add(s)
+    }
+  }
+  if (typeof envVal === 'string' && envVal.trim()) {
+    for (const part of envVal.split(/[\s,;]+/)) {
+      const s = part.trim()
+      if (s) out.add(s)
+    }
+  }
+  return out.size > 0 ? [...out] : undefined
+}
 
 function resolveConfig(pluginConfig: Record<string, any> = {}): LclConfig {
   const rawPatterns = typeof pluginConfig.globalPatternsPath === 'string' && pluginConfig.globalPatternsPath.trim()
@@ -59,6 +106,18 @@ function resolveConfig(pluginConfig: Record<string, any> = {}): LclConfig {
     ...DEFAULT_LCL_CONFIG,
     ...(pluginConfig.config && typeof pluginConfig.config === 'object' ? pluginConfig.config : pluginConfig),
   }
+  const gwUrl =
+    (typeof pluginConfig.verdictGatewayUrl === 'string' && pluginConfig.verdictGatewayUrl.trim())
+    || process.env.LCL_VERDICT_GATEWAY_URL?.trim()
+  const gwToken =
+    (typeof pluginConfig.verdictGatewayToken === 'string' && pluginConfig.verdictGatewayToken.trim())
+    || process.env.LCL_VERDICT_GATEWAY_TOKEN?.trim()
+  const forbiddenPaths = parseEnvList(process.env.LCL_FORBIDDEN_PATHS, base.forbiddenPaths)
+  const forbiddenTargets = parseEnvList(process.env.LCL_FORBIDDEN_TARGETS, base.forbiddenTargets)
+  if (gwUrl) base.verdictGatewayUrl = gwUrl
+  if (gwToken) base.verdictGatewayToken = gwToken
+  if (forbiddenPaths) base.forbiddenPaths = forbiddenPaths
+  if (forbiddenTargets) base.forbiddenTargets = forbiddenTargets
   if (globalPatternsPath) base.globalPatternsPath = globalPatternsPath
   else delete base.globalPatternsPath
   return base
@@ -75,6 +134,7 @@ export async function apply(ctx: any, pluginConfig: Record<string, any> = {}) {
   }
 
   const config = resolveConfig(pluginConfig)
+  const standalone = Boolean(config.standalone)
   const registry = new LclSessionRegistry()
   const overrides = new OverrideTracker()
   const lifecycle = new LclLifecycleEngine({ ctx, registry, config })
@@ -91,16 +151,29 @@ export async function apply(ctx: any, pluginConfig: Record<string, any> = {}) {
   registerLclTools({ ctx, registry, lifecycle, overrides })
 
   if (typeof ctx.inject === 'function') {
+    const resolvePromptContext = (agent: any): LclPromptContext => {
+      const depth = delegationDepthOf(agent)
+      const storeRoot = registry.resolveStorePathSync(ctx, agent)
+      const meta = storeRoot ? new LclStore(storeRoot).readMetaSync() : null
+      const verificationMode = meta?.verificationMode ?? 'self'
+      if (depth === 0) return { verificationMode }
+      const sid = agent?.session?.id
+      const workerRole =
+        lifecycle.getWorkerRole(sid)
+        ?? classifyWorkerRole(registry.workerOf(ctx, agent), '', false)
+      return { verificationMode, workerRole }
+    }
+
     ctx.inject(['systemPrompt'], (promptCtx: any) => {
       promptCtx.systemPrompt.section({
         name: 'deployment:persona-prefix',
         order: promptCtx.systemPrompt.getSectionOrder?.('DEPLOYMENT_PERSONA_PREFIX') ?? 0,
-        text: (assembly: any) => renderLclPersonaPrefix(assembly),
+        text: (assembly: any) => renderLclPersonaPrefix(assembly, resolvePromptContext(assembly?.agent)),
       })
       promptCtx.systemPrompt.section({
         name: 'deployment:persona-suffix',
         order: promptCtx.systemPrompt.getSectionOrder?.('DEPLOYMENT_PERSONA_SUFFIX') ?? 10200,
-        text: (assembly: any) => renderLclPersonaSuffix(assembly),
+        text: (assembly: any) => renderLclPersonaSuffix(assembly, resolvePromptContext(assembly?.agent)),
       })
       promptCtx.systemPrompt.context({
         name: 'lcl-board',
@@ -138,8 +211,8 @@ export async function apply(ctx: any, pluginConfig: Record<string, any> = {}) {
           let parentIsLcl = false
           if (!parentKnown && parentId) {
             try {
-              const p = (ctx.get?.('agents') ?? ctx.root?.get?.('agents'))?.get?.(parentId)
-              parentIsLcl = Boolean(p && isStrictLclAgent(ctx, p))
+              const p = getAgentById(ctx, parentId)
+              parentIsLcl = Boolean(p && isStrictLclAgent(ctx, p, standalone))
             } catch {
               // ignore
             }
@@ -175,6 +248,15 @@ export async function apply(ctx: any, pluginConfig: Record<string, any> = {}) {
         } catch {
           // ignore
         }
+      }))
+      // agent/pre-step 是 waterfall：无论 LCL 处理是否失败，都必须调用并返回 next()。
+      offs.push(bus.on('agent/pre-step', async (payload: any, next: () => Promise<any>) => {
+        try {
+          if (payload?.agent) await lifecycle.onPreStep(payload)
+        } catch {
+          // Never break host pre-step waterfall
+        }
+        return next()
       }))
     }
     return () => {

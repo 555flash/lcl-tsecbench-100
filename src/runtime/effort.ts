@@ -5,7 +5,7 @@ import { isRefuterWorkerName, isVerifierWorkerName } from './refuter.js'
 
 export type EffortRole = 'commander' | 'scout' | 'worker' | 'deep' | 'refuter' | 'verifier' | 'stalled'
 
-const DEEP_HINT_RE = /\b(?:deep|strike|exploit|bypass|waf|sandbox|pwn|reverse|crypto|audit|escalat\w*|unblock|hard)\b|深挖|攻坚|绕过|突破|升档/i
+const DEEP_HINT_RE = /\b(?:deep|main|solve|solver|primary|lead|strike|exploit|bypass|waf|sandbox|pwn|reverse|crypto|audit|escalat\w*|unblock|hard)\b|主攻|深挖|攻坚|绕过|突破|升档/i
 const SCOUT_HINT_RE = /\b(?:scout|recon|enum|discover|probe|fingerprint)\b|侦察|快探|摸排/i
 
 const EFFORT_LADDER: Record<string, readonly string[]> = {

@@ -50,9 +50,18 @@ export function isLclAgent(ctx: any, agent: any): boolean {
   return preset === LCL_PRESET_ID
 }
 
-export function isStrictLclAgent(ctx: any, agent: any): boolean {
+/**
+ * 严格身份判定。
+ *
+ * `standalone` 为 true 时用于独立极简 profile（根树直挂，宿主没有
+ * `agentPresets` 注册表）：此时「没有 preset 头」的根 agent 就是 LCL 自己，
+ * 但任何外来 preset（`standard` / `sapper` / …）仍必须被拒绝。
+ */
+export function isStrictLclAgent(ctx: any, agent: any, standalone = false): boolean {
   if (!agent?.session) return false
-  return resolvePreset(ctx, agent) === LCL_PRESET_ID
+  const preset = resolvePreset(ctx, agent)
+  if (standalone) return !preset || preset === LCL_PRESET_ID
+  return preset === LCL_PRESET_ID
 }
 
 function lruSet<K, V>(map: Map<K, V>, key: K, val: V): void {

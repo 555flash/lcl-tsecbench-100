@@ -1031,16 +1031,18 @@
                                       ? '#24E0B5'
                                       : c.status === 'rejected'
                                         ? '#F46A4E'
-                                        : c.status === 'stale'
+                                        : c.status === 'superseded' || c.status === 'stale'
                                           ? '#6E9A8E'
                                           : '#F59E0B'
                                     const badge = c.status === 'verified'
                                       ? '✅ 已验收'
                                       : c.status === 'rejected'
                                         ? '❌ 已驳回'
-                                        : c.status === 'stale'
-                                          ? '🕰 旧纪元'
-                                          : '◻ 候选'
+                                        : c.status === 'superseded'
+                                          ? '↩ 已替代'
+                                          : c.status === 'stale'
+                                            ? '🕰 旧纪元'
+                                            : '◻ 候选'
                                     return h('div', { key: c.id, className: 'lcl-ev-row' },
                                       h('div', { className: 'sap-row', style: { justifyContent: 'space-between', gap: 6, fontSize: 11 } },
                                         h('span', { style: { fontFamily: 'ui-monospace, monospace', color: tone } },
@@ -1073,6 +1075,17 @@
                                         : null)
                                   })
                                 : h('div', { className: 'sap-muted', style: { fontSize: 11.5 } }, '尚无交付物主张，干员持续推进中。')),
+
+                            // Unconsumed Leads (keys, credentials, endpoints waiting to be leveraged)
+                            ((sea.world && sea.world.leads) || []).length
+                              ? h('div', { style: { borderTop: '1px solid var(--sap-border)', paddingTop: 10 } },
+                                  h('div', { style: { fontSize: 11, fontWeight: 700, color: '#38BDF8', marginBottom: 6 } },
+                                    `🔑 关键线索 (${sea.world.leads.filter((l) => l.status === 'unconsumed').length} 未消费 / ${sea.world.leads.length})`),
+                                  sea.world.leads.map((l) => h('div', { key: l.id, className: 'lcl-ev-row' },
+                                    h('div', { style: { fontSize: 11, fontFamily: 'ui-monospace, monospace', color: l.status === 'unconsumed' ? '#38BDF8' : '#6E9A8E' } },
+                                      `${l.id} [${l.nodeId} · ${l.kind}] · ${l.status === 'unconsumed' ? '待消化' : l.status === 'consumed' ? '✓ 已消费' : '✗ 无效'}`),
+                                    h('div', { style: { fontSize: 11.5 } }, clip(l.summary, 160)))))
+                              : null,
 
                             // Surviving footholds & primitives (persist across env epochs)
                             h('div', { style: { borderTop: '1px solid var(--sap-border)', paddingTop: 10 } },
@@ -1147,9 +1160,13 @@
                       onClick: () => setSelectedId(`sec:${w.section}`),
                     }, `#${w.section}`)
                   : null,
-                h('div', { style: { width: 110 } }, h(DotMeter, { percent: w.progressPct || 0 })),
+                w.timeboxSec > 0
+                  ? h('div', { style: { width: 110 } }, h(DotMeter, { percent: w.progressPct || 0 }))
+                  : h('span', { className: 'lcl-tag' }, '不限时'),
                 h('span', { className: 'sap-muted', style: { fontFamily: 'ui-monospace, monospace', fontSize: 11 } },
-                  `${fmtSec(w.elapsedSec)}/${fmtSec(w.timeboxSec)} · ${w.steps}步/${w.writes}写`),
+                  w.timeboxSec > 0
+                    ? `${fmtSec(w.elapsedSec)}/${fmtSec(w.timeboxSec)} · ${w.steps}步/${w.writes}写`
+                    : `${fmtSec(w.elapsedSec)} · ${w.steps}步/${w.writes}写`),
                 h('div', { className: 'sap-row', style: { marginLeft: 'auto', gap: 6 } },
                   w.state === 'running'
                     ? h('button', {

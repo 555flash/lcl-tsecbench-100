@@ -16,7 +16,10 @@ const HARD_DEFENSE_RE = new RegExp(
     '\\b(?:signature\\s+(?:invalid|mismatch)|invalid\\s+(?:signature|host|type|format|header))\\b',
     '\\b(?:csrf|cors|content-security-policy|nosniff|same-?site)\\b',
     '\\b(?:deserialize|pickle|yaml\\.load|vm2|prototype\\s+pollution|ssti|xxe|ssrf\\s+blocked)\\b',
-    '沙箱|白名单|黑名单|防注入|风控|签名校验|校验失败|不可访问|禁止访问|被拦截|被过滤',
+    '\\b(?:aslr|pie|canary|relro|nx|fortify|cfi|smep|smap|kaslr|ptrace|anti-?debug|packed|obfuscat\\w*|checksum|hmac)\\b',
+    '\\b(?:rbac|iam|policy\\s+denied|accessdenied|admission|networkpolicy|readonly|cap_[a-z_]+)\\b',
+    '\\b(?:guardrail|moderation|restricted|jail|ast\\s+filter)\\b',
+    '沙箱|白名单|黑名单|防注入|风控|签名校验|校验失败|不可访问|禁止访问|被拦截|被过滤|策略拒绝|权限边界|反调试|栈保护',
   ].join('|'),
   'i',
 )
@@ -52,11 +55,11 @@ export interface DeadEndClassification {
 
 /**
  * 确定性判断一条 deadend 是否值得扇出 1 次 Clean-Context high 档反证子代理。
- * v0.2 优先级（先命中先返回，避免「穷举全负」被硬防御词带偏）：
+ * v0.3 优先级（先排除穷举与物理噪音，避免「WAF 字典已穷举全负」被硬防御词带偏）：
  *   1. 空文本 -> 不反证；
- *   2. 硬防御/校验/沙箱拦截 -> 反证（活路常在防御后方）；
+ *   2. 空间已穷举 -> 不反证，应换攻击面；
  *   3. 物理不可达 / 404 噪音 -> 不反证；
- *   4. 空间已穷举 -> 不反证，应换攻击面；
+ *   4. 硬防御/校验/沙箱拦截 -> 反证（活路常在防御后方）；
  *   5. 具体业务入口/协议面的实质失败（长度 >= 24 且含技术动作）-> 反证；
  *   6. 其它低信号笔记 -> 不反证。
  */
@@ -64,22 +67,22 @@ export function classifyDeadEnd(text: string, section = ''): DeadEndClassificati
   const blob = `${section} ${text}`.trim()
   if (!blob) return { eligible: false, reason: 'empty-deadend' }
 
-  if (HARD_DEFENSE_RE.test(blob)) {
-    const match = blob.match(HARD_DEFENSE_RE)?.[0] ?? 'defense'
-    return { eligible: true, reason: `hard-defense(${match.slice(0, 24)})` }
+  if (EXHAUSTED_SPACE_RE.test(blob)) {
+    return { eligible: false, reason: 'exhausted-space' }
   }
 
   if (PHYSICAL_NOISE_RE.test(blob)) {
     return { eligible: false, reason: 'physical-noise-or-404' }
   }
 
-  if (EXHAUSTED_SPACE_RE.test(blob)) {
-    return { eligible: false, reason: 'exhausted-space' }
+  if (HARD_DEFENSE_RE.test(blob)) {
+    const match = blob.match(HARD_DEFENSE_RE)?.[0] ?? 'defense'
+    return { eligible: true, reason: `hard-defense(${match.slice(0, 24)})` }
   }
 
   if (
     blob.length >= 24 &&
-    /(?:\/[a-z0-9_.-]+|:\d{2,5}|\b(?:http|tcp|ssh|api|upload|admin|binary|elf|heap|stack|cookie|token|graphql|grpc|websocket)\b)/i.test(
+    /(?:\/[a-z0-9_.-]+|:\d{2,5}|\b(?:http|tcp|ssh|api|upload|admin|binary|elf|heap|stack|cookie|token|graphql|grpc|websocket|iam|s3|k8s|pod|kube|jwt|oauth|oidc|rsa|aes|cbc|gcm|ecb|kernel|ioctl|firmware|uart|ble|rpc|protobuf|wasm|llm|prompt|sandbox)\b)/i.test(
       blob,
     )
   ) {
@@ -98,8 +101,11 @@ export function isVerifierWorkerName(name: string, description = ''): boolean {
 }
 
 export function extractTargetDeadEndId(text: string): string | undefined {
-  const m = String(text ?? '').match(/\b(e\d{3,5})\b/i)
-  return m?.[1]?.toLowerCase()
+  const raw = String(text ?? '')
+  const explicit = raw.match(/(?:refute|disprove|counter|target(?:_id)?|反证)[\s:=#_-]*(e\d{3,5})\b/i)
+  if (explicit?.[1]) return explicit[1].toLowerCase()
+  const matches = [...raw.matchAll(/\b(e\d{3,5})\b/gi)]
+  return matches.at(-1)?.[1]?.toLowerCase()
 }
 
 /** 生成给 Refuter 反证子代理的极简无损任务指令（抗锚定，仅给精确证据）。 */
@@ -118,10 +124,10 @@ export function buildRefuterBrief(deadEnd: DeadEndStatus, rawSnippet?: string): 
   lines.push(
     '',
     '你的唯一任务是**证明前任错了并找出活路**，而不是复述前任已做过的事：',
-    '1. 严禁重复前任完全相同的载荷；必须从正交维度突破（协议解析差异、编码/分块/走私、Content-Type 切换、边界类型、AST/原型链/反射旁路、隐藏参数或替代入口）。',
-    `2. 找到活路立刻调用 lcl_write(kind="refute", target_id="${ev.id}", outcome="broken", section="${ev.section}", text="...") 并继续夺旗。`,
-    `3. 若从多维度实证物理上确无绕过可能，调用 lcl_write(kind="refute", target_id="${ev.id}", outcome="confirmed", section="${ev.section}", text="...") 写明不可绕过的硬根因后结束。`,
-    `4. 若你因时间、权限或环境限制**未能跑完**验证（不是证明不通），必须调用 lcl_write(kind="refute", target_id="${ev.id}", outcome="inconclusive", section="${ev.section}", text="...") 说明卡在哪里、下一步该怎么接力。**绝不要**把没跑完说成 confirmed。`,
+    '1. 严禁重复前任完全相同的载荷；必须从正交维度突破（协议/语法解析差异、编码/Unicode/分块/走私、Content-Type 切换、状态机/竞态、密码/Oracle、二进制/ABI 边界、IAM/策略边界、AST/反射/原型链旁路或替代入口）。',
+    `2. 找到活路立刻调用 lcl_write(kind="refute", target_id="${ev.id}", node="${ev.section}", outcome="broken", text="...") 并继续夺旗。`,
+    `3. 若从多维度实证物理上确无绕过可能，调用 lcl_write(kind="refute", target_id="${ev.id}", node="${ev.section}", outcome="confirmed", text="...") 写明不可绕过的硬根因后结束。`,
+    `4. 若你因时间、权限或环境限制**未能跑完**验证（不是证明不通），必须调用 lcl_write(kind="refute", target_id="${ev.id}", node="${ev.section}", outcome="inconclusive", text="...") 说明卡在哪里、下一步该怎么接力。**绝不要**把没跑完说成 confirmed。`,
   )
   return lines.join('\n')
 }
@@ -130,7 +136,7 @@ function claimLine(claim: ResolvedClaim): string {
   const flag = claim.event.flagValue ?? claim.key
   const masked = flag.length > 12 ? `${flag.slice(0, 6)}…${flag.slice(-4)}` : flag
   const why = claim.reason ? ` — ${claim.reason}` : ''
-  return `- ${masked} [${claim.event.section}] 由 ${claim.event.worker} 主张${why}`
+  return `- ${claim.event.id} | ${masked} [${claim.event.section}] 由 ${claim.event.worker} 提出${why}`
 }
 
 /**
@@ -154,7 +160,7 @@ export function buildVerifierBrief(compiled: CompiledMemory): string {
   lines.push(
     '',
     '你的任务：',
-    '1. 对每条主张，用**与提出者不同的路径**重新取回同一凭据（不同端点/不同请求序列/直接从服务端文件读取）。',
+    '1. 对每条主张，用**与提出者不同的路径**重新取回并核对同一 Flag/交付物（不同接口/不同请求序列/直接核对服务端证据）。',
     '2. 复现成功 -> lcl_write(kind="verify", target_id="<主张事件id>", outcome="verified", text="复现路径：...")。',
     '3. 无法复现或证据不足 -> lcl_write(kind="verify", target_id="<主张事件id>", outcome="rejected", text="驳回原因：...")。',
     '4. 因环境限制无法验证 -> lcl_write(kind="verify", target_id="<主张事件id>", outcome="inconclusive", text="卡点：...")。',

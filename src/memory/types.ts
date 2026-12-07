@@ -76,6 +76,7 @@ export interface LclMeta {
   status: CampaignStatus
   ownerSession?: string
   forbiddenPaths?: string[]
+  forbiddenTargets?: string[]
   execHost?: string
   startedAt: string
   deadlineAt?: string
@@ -88,6 +89,9 @@ export interface LclMeta {
   blockedReason?: string
   targetHint?: string
   authoritative?: AuthoritativeProgress
+  zeroProgressCruise?: number
+  reframeCount?: number
+  reframeEpoch?: number
 }
 
 export interface LclEvent {
@@ -111,6 +115,88 @@ export interface LclEvent {
   /** claim/verify 事件的裁决结果。 */
   verifyOutcome?: 'verified' | 'rejected' | 'inconclusive'
   verdictReason?: string
+  /** v1.0 工作记忆增量字段（全部可选，兼容历史账本）。 */
+  nodeId?: string
+  viaNodeId?: string
+  nodeStatus?: NodeStatus
+  invalidateId?: string
+  invalidateIds?: string[]
+  consumeId?: string
+  consumeIds?: string[]
+  leadKind?: LeadKind
+  fullTextArchived?: boolean
+}
+
+export type NodeStatus = 'discovered' | 'active' | 'blocked' | 'exhausted' | 'done'
+export type CapabilityStatus = 'active' | 'invalidated'
+export type LeadStatus = 'unconsumed' | 'consumed' | 'dead'
+export type LeadKind = 'credential' | 'key' | 'config' | 'artifact' | 'endpoint'
+
+export interface WorldNode {
+  id: string
+  label: string
+  status: NodeStatus
+  parentNodeId?: string
+  activeCapabilities: string[]
+  unconsumedLeads: string[]
+  confirmedDeadCount: number
+  lastSeq: number
+  envEpoch: number
+  summary: string
+}
+
+export interface WorldCapability {
+  id: string
+  nodeId: string
+  summary: string
+  status: CapabilityStatus
+  invalidatedBy?: string
+  invalidatedReason?: string
+  reusableAcrossEpochs: boolean
+  raw?: string
+  envEpoch: number
+}
+
+export interface WorldLead {
+  id: string
+  nodeId: string
+  kind: LeadKind
+  summary: string
+  status: LeadStatus
+  consumedBy?: string
+  consumedNote?: string
+  triedNodes?: string[]
+  raw?: string
+  envEpoch: number
+}
+
+export interface CoverageGap {
+  leadId: string
+  kind: LeadKind
+  summary: string
+  originNodeId: string
+  untestedNodes: string[]
+}
+
+export interface WorldMomentum {
+  lastBreakthroughAt: string | null
+  lastBreakthroughSeq: number
+  lastEventAt: string | null
+  eventsSinceBreakthrough: number
+  currentEpochEvents: number
+  activeNodes: number
+  activeCapabilities: number
+  unconsumedCurrentLeads: number
+}
+
+export interface WorkingState {
+  effectiveEnvEpoch: number
+  nodes: WorldNode[]
+  capabilities: WorldCapability[]
+  leads: WorldLead[]
+  coverageGaps: CoverageGap[]
+  invalidatedEventIds: string[]
+  momentum: WorldMomentum
 }
 
 export interface CrossPattern {
@@ -131,8 +217,34 @@ export interface ActiveWorkerView {
   startedAt: number
   steps: number
   writes: number
+  realWrites?: number
   summary?: string
+  alert?: string
   targetDeadEndId?: string
+}
+
+export interface SharedShellView {
+  id: string
+  node?: string
+  status: 'alive' | 'exited'
+  pid?: number
+  command?: string
+  summary?: string
+  createdBy: string
+  startedAt: number
+  lastUsedAt: number
+  lastLine?: string
+  exitCode?: number | null
+}
+
+export interface ResidentWorkerView {
+  id: string
+  name: string
+  section?: string
+  role: WorkerRole
+  hasLiveTerminal: boolean
+  summary?: string
+  idleSince: number
 }
 
 export interface DeadEndStatus {
@@ -143,8 +255,8 @@ export interface DeadEndStatus {
   refuterWorker?: string
 }
 
-/** 一条「候选 → 已验证 / 已驳回」的交付物主张。 */
-export type ClaimStatus = 'candidate' | 'verified' | 'rejected' | 'stale'
+/** 一条「候选 → 已验证 / 已驳回 / 已替代」的交付物主张。 */
+export type ClaimStatus = 'candidate' | 'verified' | 'rejected' | 'superseded' | 'stale'
 
 export interface ResolvedClaim {
   /** 主张标识：优先 Flag 明文，否则事件 id。 */
@@ -199,6 +311,7 @@ export interface CompiledMemory {
   verifiedClaims: ResolvedClaim[]
   candidateClaims: ResolvedClaim[]
   rejectedClaims: ResolvedClaim[]
+  supersededClaims: ResolvedClaim[]
   staleClaims: ResolvedClaim[]
   primitives: LclEvent[]
   refuteBudget: RefuteBudgetView
@@ -206,6 +319,7 @@ export interface CompiledMemory {
   /** 上一纪元的结论摘要（仅作情报，不计入当前目标）。 */
   priorEpochSummary: string
   authoritative: AuthoritativeProgress
+  world: WorkingState
 }
 
 export interface LclConfig {
@@ -214,8 +328,10 @@ export interface LclConfig {
   refuterTimeoutMs: number
   verifierTimeoutMs: number
   concludeGraceMs: number
+  defaultCommandTimeoutSec: number
   commandTimeoutSec: number
   stallSteps: number
+  stallKillSteps: number
   stallMs: number
   maxZeroProgressCruise: number
   hotEpochWindow: number
@@ -226,17 +342,29 @@ export interface LclConfig {
   reframeTriggerTurns: number
   maxReframesPerEpoch: number
   requireIndependentVerify: boolean
+  verdictGatewayUrl?: string
+  verdictGatewayToken?: string
+  forbiddenPaths?: string[]
+  forbiddenTargets?: string[]
+  /**
+   * 独立极简 profile（cordis.minimal.patch.yml）根树直挂模式：
+   * 没有 agentPresets 注册表，因此严格身份判定允许「无 preset 头」的根 agent。
+   */
+  standalone?: boolean
 }
 
 export const DEFAULT_LCL_CONFIG: LclConfig = {
-  defaultWorkerTimeoutMs: 180_000,
-  deepWorkerTimeoutMs: 240_000,
-  refuterTimeoutMs: 120_000,
-  verifierTimeoutMs: 150_000,
-  concludeGraceMs: 25_000,
-  commandTimeoutSec: 90,
-  stallSteps: 6,
-  stallMs: 90_000,
+  // 不对复杂多阶段渗透设死时间/步数上限（0 = 无限）；仅保留循环检测与指挥官编排治理。
+  defaultWorkerTimeoutMs: 0,
+  deepWorkerTimeoutMs: 0,
+  refuterTimeoutMs: 0,
+  verifierTimeoutMs: 0,
+  concludeGraceMs: 30_000,
+  defaultCommandTimeoutSec: 90,
+  commandTimeoutSec: 0,
+  stallSteps: 12,
+  stallKillSteps: 0,
+  stallMs: 0,
   // 忙碌不再算进展，因此巡航上限必须收紧（v0.1 的 24 会容忍 24 轮空转）。
   maxZeroProgressCruise: 18,
   hotEpochWindow: 6,

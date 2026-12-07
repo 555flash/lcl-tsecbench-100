@@ -15,7 +15,9 @@ import {
   getLiveExpandedSections,
   getLiveLclInstances,
   listKnownLclRoots,
+  listLiveLclShells,
   listLiveLclWorkers,
+  listResidentLclWorkers,
   lookupLclRootForSession,
   noteKnownLclRoot,
 } from '../runtime/hub.js'
@@ -368,19 +370,20 @@ export function buildSeaPayload(storeRoot: string, nowMs = Date.now()) {
 
   const workers = activeWorkers.map((w: ActiveWorkerView) => {
     const elapsedSec = Math.max(0, Math.round((nowMs - w.startedAt) / 1000))
-    const timeboxSec =
+    const rawTimeboxMs =
       w.role === 'refuter'
-        ? Math.round(DEFAULT_LCL_CONFIG.refuterTimeoutMs / 1000)
+        ? DEFAULT_LCL_CONFIG.refuterTimeoutMs
         : w.role === 'verifier'
-          ? Math.round(DEFAULT_LCL_CONFIG.verifierTimeoutMs / 1000)
+          ? DEFAULT_LCL_CONFIG.verifierTimeoutMs
           : w.role === 'deep'
-            ? Math.round(DEFAULT_LCL_CONFIG.deepWorkerTimeoutMs / 1000)
-            : Math.round(DEFAULT_LCL_CONFIG.defaultWorkerTimeoutMs / 1000)
+            ? DEFAULT_LCL_CONFIG.deepWorkerTimeoutMs
+            : DEFAULT_LCL_CONFIG.defaultWorkerTimeoutMs
+    const timeboxSec = rawTimeboxMs > 0 ? Math.round(rawTimeboxMs / 1000) : null
     return {
       ...w,
       elapsedSec,
       timeboxSec,
-      progressPct: Math.min(100, Math.round((elapsedSec / Math.max(1, timeboxSec)) * 100)),
+      progressPct: timeboxSec ? Math.min(100, Math.round((elapsedSec / timeboxSec) * 100)) : 0,
     }
   })
 
@@ -413,6 +416,7 @@ export function buildSeaPayload(storeRoot: string, nowMs = Date.now()) {
       refuteBudget: compiled.refuteBudget,
       hasIndependentVerify: compiled.hasIndependentVerify,
       priorEpochSummary: compiled.priorEpochSummary || null,
+      momentum: compiled.world.momentum,
       elapsedSec: Math.max(0, Math.round((nowMs - (Date.parse(meta.startedAt) || nowMs)) / 1000)),
     },
     counts: {
@@ -437,6 +441,8 @@ export function buildSeaPayload(storeRoot: string, nowMs = Date.now()) {
     neurons,
     synapses,
     workers,
+    sharedShells: listLiveLclShells(canonical),
+    residentWorkers: listResidentLclWorkers(canonical),
     pendingRefutes: compiled.pendingRefutes.map((d) => ({
       id: d.event.id,
       section: d.event.section,
@@ -487,6 +493,7 @@ export function buildSeaPayload(storeRoot: string, nowMs = Date.now()) {
     flags: compiled.flags,
     matchedPatterns: compiled.matchedPatterns,
     stateMarkdown,
+    world: compiled.world,
   }
 }
 
@@ -720,17 +727,8 @@ export function createLclUiRequestHandler(ctx: any) {
         if (action === 'reopen' && root) {
           const store = new LclStore(root)
           const reason = String(body.reason || '生命之海控制台重新激活')
-          const meta = await store.reopen(reason)
-          if (existsSync(store.verdictsFile) || meta.verificationMode === 'external') {
-            await store.appendVerdict({
-              type: 'campaign_status',
-              status: 'active',
-              reason,
-              source: 'ui-human',
-              envEpoch: meta.envEpoch ?? DEFAULT_ENV_EPOCH,
-            })
-            await store.syncVerdicts()
-          }
+          await store.reopen(reason, { authority: true })
+          await store.syncVerdicts()
           for (const inst of instances) inst.lifecycle.markCampaignActive(root)
           sendJson(res, 200, { ok: true, sea: buildSeaPayload(root) })
           return
@@ -738,16 +736,8 @@ export function createLclUiRequestHandler(ctx: any) {
         if (action === 'env_reset' && root) {
           const store = new LclStore(root)
           const reason = String(body.reason || '生命之海控制台切换到新环境纪元')
-          const meta = await store.resetEnvironment(reason)
-          if (existsSync(store.verdictsFile)) {
-            await store.appendVerdict({
-              type: 'env_reset',
-              envEpoch: meta.envEpoch ?? DEFAULT_ENV_EPOCH,
-              reason,
-              source: 'ui-human',
-            })
-            await store.syncVerdicts()
-          }
+          await store.resetEnvironment(reason, { authority: true })
+          await store.syncVerdicts()
           for (const inst of instances) inst.lifecycle.markCampaignActive(root)
           sendJson(res, 200, { ok: true, sea: buildSeaPayload(root) })
           return
