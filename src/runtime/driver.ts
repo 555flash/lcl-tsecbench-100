@@ -99,8 +99,15 @@ export class LclAgentDriver {
       const keys = key !== undefined
         ? [key]
         : [...new Set([...this.queues.keys(), ...this.active.keys(), ...this.scheduled.keys()])]
+      const activePromises = keys
+        .map((k) => this.active.get(k))
+        .filter((p): p is Promise<void> => p !== undefined)
+      if (activePromises.length > 0) {
+        await Promise.allSettled(activePromises)
+        continue
+      }
       const pending = keys.some(
-        (k) => this.scheduled.has(k) || this.active.has(k) || (this.queues.get(k)?.length ?? 0) > 0,
+        (k) => this.scheduled.has(k) || (this.queues.get(k)?.length ?? 0) > 0,
       )
       if (!pending) return
       await macrotaskFence()

@@ -339,10 +339,14 @@ COPY scripts ./scripts
 COPY locale ./locale
 COPY test ./test
 COPY kb ./kb
+COPY docker ./docker
 COPY docker/runner.mjs /opt/lcl-agent/runner.mjs
 
 # 安装构建依赖并执行构建/单测门禁（若宿主预置 node_modules 或 DSH_RUNTIME 可挂载覆盖）
-RUN npm ci --ignore-scripts && npm run typecheck && npm test && node --check /opt/lcl-agent/runner.mjs
+RUN (test -f package-lock.json && npm ci --ignore-scripts || npm install --legacy-peer-deps --omit=peer --no-audit --no-fund --ignore-scripts) \
+ && npm run typecheck \
+ && env -u LCL_GLOBAL_PATTERNS -u LCL_VERIFICATION_MODE -u LCL_PROFILE_MODE -u LCL_KB_HINTS npm test \
+ && node --check /opt/lcl-agent/runner.mjs
 
 # 期望构建期注入 DSH runtime（/opt/lcl-agent/runtime/node_modules）并跑 L2 真实挂载门禁：
 #   DSH_RUNTIME=/opt/lcl-agent/runtime/node_modules node test/mount-check.mjs --minimal
