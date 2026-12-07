@@ -2,6 +2,7 @@
  * dsh-preset-lcl — LCL (Link Connect Liquid / Lossless Context Layer) 极简自主攻防编排插件入口。
  */
 import path from 'node:path'
+import { normalizeScopeRules } from './memory/scope.js'
 import { LclStore } from './memory/store.js'
 import { DEFAULT_LCL_CONFIG, type LclConfig } from './memory/types.js'
 import { type LclPromptContext, renderLclPersonaPrefix, renderLclPersonaSuffix } from './prompts.js'
@@ -41,8 +42,47 @@ export {
   sanitizePatternText,
   extractPatternFingerprints,
 } from './memory/synapse.js'
-export { projectWorkingState, renderWorldMarkdown } from './memory/world.js'
+export {
+  projectWorkingState,
+  resolveGraphObject,
+  renderWorldMarkdown,
+  renderScopeMarkdown,
+  renderGraphMarkdown,
+  renderObjectMarkdown,
+  renderMatrixMarkdown,
+} from './memory/world.js'
+export {
+  canonicalizeLocator,
+  extractHostCandidate,
+  ipv4ToInt,
+  parseIpv4Cidr,
+  matchesCidr,
+  evaluateScope,
+  extractCommandTargets,
+  commandUsesExplicitProxy,
+  detectLocalBridgeCidrs,
+  normalizeScopeRules,
+  type ScopeDecision,
+  type EvaluateScopeInput,
+} from './memory/scope.js'
 export { parseLclUri, type ParsedLclUri } from './memory/uri.js'
+export {
+  loadKbIndex,
+  searchKb,
+  formatKbSearchResult,
+  formatKbList,
+  readKbEntry,
+  suggestKbHints,
+  formatKbHintLine,
+  resolveKbDir,
+  clearKbCache,
+  type KbPack,
+  type KbIndex,
+  type KbIndexEntry,
+  type KbSearchHit,
+  type KbHint,
+  type KbReadOptions,
+} from './memory/kb.js'
 export {
   classifyDeadEnd,
   buildRefuterBrief,
@@ -114,10 +154,30 @@ function resolveConfig(pluginConfig: Record<string, any> = {}): LclConfig {
     || process.env.LCL_VERDICT_GATEWAY_TOKEN?.trim()
   const forbiddenPaths = parseEnvList(process.env.LCL_FORBIDDEN_PATHS, base.forbiddenPaths)
   const forbiddenTargets = parseEnvList(process.env.LCL_FORBIDDEN_TARGETS, base.forbiddenTargets)
+  let scopeRules = normalizeScopeRules(base.scopeRules)
+  if (typeof process.env.LCL_SCOPE_RULES === 'string' && process.env.LCL_SCOPE_RULES.trim()) {
+    try {
+      const envRules = normalizeScopeRules(JSON.parse(process.env.LCL_SCOPE_RULES))
+      if (envRules) scopeRules = [...(scopeRules ?? []), ...envRules]
+    } catch {
+      // ignore malformed env JSON
+    }
+  }
+  const kbDir =
+    (typeof pluginConfig.kbDir === 'string' && pluginConfig.kbDir.trim())
+    || process.env.LCL_KB_DIR?.trim()
+  const rawKbHints = process.env.LCL_KB_HINTS?.trim().toLowerCase()
+  if (kbDir) base.kbDir = kbDir
+  if (typeof pluginConfig.enableKbHints === 'boolean') {
+    base.enableKbHints = pluginConfig.enableKbHints
+  } else if (rawKbHints === 'off' || rawKbHints === 'false' || rawKbHints === '0' || rawKbHints === 'none') {
+    base.enableKbHints = false
+  }
   if (gwUrl) base.verdictGatewayUrl = gwUrl
   if (gwToken) base.verdictGatewayToken = gwToken
   if (forbiddenPaths) base.forbiddenPaths = forbiddenPaths
   if (forbiddenTargets) base.forbiddenTargets = forbiddenTargets
+  if (scopeRules) base.scopeRules = scopeRules
   if (globalPatternsPath) base.globalPatternsPath = globalPatternsPath
   else delete base.globalPatternsPath
   return base

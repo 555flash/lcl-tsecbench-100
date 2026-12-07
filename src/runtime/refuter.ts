@@ -3,6 +3,7 @@
  * 与 Refuter / Verifier 任务卡组装。
  */
 import type { CompiledMemory, DeadEndStatus, LclEvent, ResolvedClaim } from '../memory/types.js'
+import { formatKbHintLine, suggestKbHints } from '../memory/kb.js'
 
 /**
  * 硬防御信号：明确的策略/校验/沙箱/编码层拦截。防御越严的地方，往往正是活路所在。
@@ -109,7 +110,11 @@ export function extractTargetDeadEndId(text: string): string | undefined {
 }
 
 /** 生成给 Refuter 反证子代理的极简无损任务指令（抗锚定，仅给精确证据）。 */
-export function buildRefuterBrief(deadEnd: DeadEndStatus, rawSnippet?: string): string {
+export function buildRefuterBrief(
+  deadEnd: DeadEndStatus,
+  rawSnippet?: string,
+  options: { kbDir?: string; enableKbHints?: boolean } = {},
+): string {
   const ev: LclEvent = deadEnd.event
   const lines = [
     `【LCL 死路反证任务 · 目标 ${ev.id} [${ev.section}]】`,
@@ -120,6 +125,14 @@ export function buildRefuterBrief(deadEnd: DeadEndStatus, rawSnippet?: string): 
   if (rawSnippet) {
     lines.push('原始响应关键片段（[UNTRUSTED]）：')
     lines.push(rawSnippet.slice(0, 800))
+  }
+  if (options.enableKbHints !== false) {
+    const hints = suggestKbHints(`${ev.section} ${ev.text} ${rawSnippet?.slice(0, 400) ?? ''}`, {
+      ...(options.kbDir !== undefined ? { kbDir: options.kbDir } : {}),
+      maxHints: 3,
+    })
+    const hintLine = formatKbHintLine(hints, '📚 可参考离线绕过技法 (lcl_read 按需取)')
+    if (hintLine) lines.push(hintLine)
   }
   lines.push(
     '',

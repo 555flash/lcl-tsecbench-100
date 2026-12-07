@@ -14,6 +14,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "build:kb": "node scripts/build-kb-index.mjs",
     "build": "tsc && node scripts/build-client.mjs",
     "sync:dsh": "node scripts/sync-dsh.mjs",
     "test:mount": "node test/mount-check.mjs",
@@ -28,6 +29,7 @@
     "dist/**/*.js",
     "dist/**/*.d.ts",
     "dist/ui/bg/*.mp4",
+    "kb/**/*",
     "cordis.patch.yml",
     "cordis.minimal.patch.yml",
     "locale/*.json",

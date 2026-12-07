@@ -10,7 +10,8 @@ import { existsSync, promises as fs, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { classifyDeadEnd } from '../runtime/refuter.js'
 import { atomicWriteJson, atomicWriteText, FileLock } from './fs-atomic.js'
-import { normalizeIdList } from './world.js'
+import { canonicalizeLocator, evaluateScope, normalizeScopeRules } from './scope.js'
+import { normalizeIdList, resolveGraphObject } from './world.js'
 import {
   compileSynapticMemory,
   DEFAULT_ENV_EPOCH,
@@ -33,7 +34,10 @@ import type {
   LclVerdictRecord,
   LeadKind,
   NodeStatus,
+  ObjectCoverage,
+  ObjectScope,
   RefuteOutcome,
+  ScopeRule,
   VerificationMode,
 } from './types.js'
 
@@ -70,6 +74,12 @@ export interface AppendEventInput {
   consumeId?: string
   consumeIds?: string[]
   leadKind?: LeadKind
+  objectType?: string
+  context?: string
+  parentObject?: string
+  aliasOf?: string
+  objectScope?: ObjectScope
+  coverageStatus?: ObjectCoverage
 }
 
 export interface AppendEventResult {
@@ -92,6 +102,10 @@ export interface AppendEventResult {
   flagBlockedReason?: string
   /** 在 finding/primitive 中发现疑似未正式提交 Flag 时的提示原文。 */
   suspectedFlagHint?: string
+  /** 实体图谱解析出的规范短句柄（如 o01）及其归属态。 */
+  resolvedObjectId?: string
+  resolvedObjectScope?: ObjectScope
+  quarantineReason?: string
   envEpoch: number
   status: CampaignStatus
 }
@@ -188,6 +202,7 @@ export class LclStore {
     ownerSession?: string
     forbiddenPaths?: string[]
     forbiddenTargets?: string[]
+    scopeRules?: ScopeRule[]
     execHost?: string
     totalMinutes?: number
     verificationMode?: VerificationMode
@@ -235,6 +250,14 @@ export class LclStore {
           : existing?.forbiddenTargets
             ? { forbiddenTargets: existing.forbiddenTargets }
             : {}),
+        // 外部裁判模式下驱动注入的 scopeRules 不可被模型 init 覆盖（与 expectedFlags 同级不可变不变量）。
+        ...(existing?.verificationMode === 'external' && Array.isArray(existing.scopeRules) && existing.scopeRules.length
+          ? { scopeRules: existing.scopeRules }
+          : (() => {
+              const norm = normalizeScopeRules(params.scopeRules)
+              if (norm && norm.length) return { scopeRules: norm }
+              return existing?.scopeRules?.length ? { scopeRules: existing.scopeRules } : {}
+            })()),
         ...(params.execHost ? { execHost: params.execHost } : existing?.execHost ? { execHost: existing.execHost } : {}),
         startedAt: existing?.startedAt ?? now.toISOString(),
         ...(typeof params.totalMinutes === 'number' && params.totalMinutes > 0
@@ -552,8 +575,61 @@ export class LclStore {
           ? 'finding'
           : input.kind
 
-      // 提交前代码级拦截：禁止原样重交已驳回或旧纪元 Flag，直接短路，绝不写入重复事件或击穿网关。
+      // 提交前代码级拦截：禁止原样重交已驳回/旧纪元 Flag，并禁止提交来自边界外（quarantined）实体的 Flag。
       if (effectiveKind === 'flag' && flagVal) {
+        const rules = Array.isArray(before.effectiveMeta.scopeRules) ? before.effectiveMeta.scopeRules : []
+        if (rules.length > 0) {
+          const preCompiled = compileSynapticMemory({ meta: before.effectiveMeta, events, verdicts })
+          const rawTargetKey = scrubInline(input.nodeId ?? input.section ?? '')
+          const viaRef = input.viaNodeId ?? (input.context?.toLowerCase().startsWith('via:') ? input.context.slice(4) : undefined)
+          const viaObj = viaRef ? resolveGraphObject(preCompiled.world.graph, viaRef, 'root') : undefined
+          const ctxName = input.context?.trim() || (viaObj ? `via:${viaObj.id}` : 'root')
+          const resolvedExisting = rawTargetKey
+            ? resolveGraphObject(preCompiled.world.graph, rawTargetKey, ctxName)
+            : undefined
+          let scopeDenyReason: string | undefined
+          if (resolvedExisting?.scope === 'quarantined' || resolvedExisting?.scope === 'infra') {
+            scopeDenyReason = resolvedExisting.quarantineReason ?? `实体 ${resolvedExisting.id}(${resolvedExisting.primaryKey}) 处于 ${resolvedExisting.scope} 隔离区`
+          } else if (rawTargetKey && !resolvedExisting) {
+            const dec = evaluateScope({
+              key: canonicalizeLocator(rawTargetKey),
+              context: ctxName,
+              rules,
+              envEpoch,
+              viaObject: viaObj
+                ? { id: viaObj.id, scope: viaObj.scope, hasCapability: viaObj.capabilities.length > 0 }
+                : null,
+            })
+            if (dec.decision === 'deny' || dec.decision === 'require_context' || dec.decision === 'mark_infra') {
+              scopeDenyReason = dec.reason ?? `定位符 "${rawTargetKey}" 在视点 ${ctxName} 命中 ${dec.decision} 规则`
+            }
+          }
+          if (scopeDenyReason) {
+            const dummySeq = (events.at(-1)?.seq ?? 0) + 1
+            return {
+              event: {
+                id: `e${String(dummySeq).padStart(3, '0')}`,
+                seq: events.at(-1)?.seq ?? 0,
+                ts: new Date().toISOString(),
+                worker: scrubInline(input.worker || 'worker') || 'worker',
+                kind: 'flag',
+                section: inferSection(input.section ?? input.nodeId, cleanText, 'general'),
+                text: cleanText || flagVal,
+                tags: [],
+                envEpoch,
+                flagValue: flagVal,
+              },
+              meta: before.effectiveMeta,
+              duplicateFlag: false,
+              flagCount: before.effectiveMeta.authoritative?.verifiedCount ?? 0,
+              goalReached: before.effectiveMeta.status === 'completed',
+              isRealProgress: false,
+              flagBlockedReason: `边界拦截：拒绝提交来自越界/隔离实体的 Flag "${flagVal}"（${scopeDenyReason}）。请调 lcl_read(uri="lcl://scope") 确认合法作业边界。`,
+              envEpoch,
+              status: before.effectiveMeta.status,
+            }
+          }
+        }
         const flagLc = flagVal.toLowerCase()
         const blockedByRejected =
           before.claims.some(
@@ -679,6 +755,12 @@ export class LclStore {
         ...(parsedInvalidates.length ? { invalidateId: parsedInvalidates[0], invalidateIds: parsedInvalidates } : {}),
         ...(parsedConsumes.length ? { consumeId: parsedConsumes[0], consumeIds: parsedConsumes } : {}),
         ...(input.leadKind ? { leadKind: input.leadKind } : {}),
+        ...(input.objectType && scrubInline(input.objectType) ? { objectType: scrubInline(input.objectType) } : {}),
+        ...(input.context && scrubInline(input.context) ? { context: scrubInline(input.context) } : {}),
+        ...(input.parentObject && scrubInline(input.parentObject) ? { parentObject: scrubInline(input.parentObject) } : {}),
+        ...(input.aliasOf && scrubInline(input.aliasOf) ? { aliasOf: scrubInline(input.aliasOf) } : {}),
+        ...(input.objectScope ? { objectScope: input.objectScope } : {}),
+        ...(input.coverageStatus ? { coverageStatus: input.coverageStatus } : {}),
         ...(refuteEligible !== undefined ? { refuteEligible } : {}),
         ...(refuteReason !== undefined ? { refuteReason } : {}),
         ...(input.targetEventId ? { targetEventId: input.targetEventId.toLowerCase() } : {}),
@@ -844,10 +926,38 @@ export class LclStore {
         delete nextMeta.blockedReason
       }
       await atomicWriteJson(this.metaFile, nextMeta)
-      await this.rebuildStateLocked(nextMeta, events, options.activeWorkers, options.globalPatterns)
+      const compiledAfter = await this.rebuildStateLocked(nextMeta, events, options.activeWorkers, options.globalPatterns)
+
+      // 解析本次写入映射到的规范实体与归属态；隔离区/基础设施写入绝不计入有效进展
+      let resolvedObj =
+        cleanNodeId
+          ? resolveGraphObject(
+              compiledAfter.world.graph,
+              cleanNodeId,
+              input.context?.trim() || (input.viaNodeId ? undefined : 'root'),
+            )
+          : undefined
+      if (!resolvedObj && cleanNodeId) {
+        const cleanLc = canonicalizeLocator(cleanNodeId).toLowerCase()
+        resolvedObj = compiledAfter.world.graph.objects.find(
+          (o) => o.lastSeq === ev.seq || o.locators.some((l) => l.canonical.toLowerCase() === cleanLc),
+        )
+      }
+      if (!resolvedObj) {
+        resolvedObj = compiledAfter.world.graph.objects.find((o) => o.lastSeq === ev.seq)
+      }
+      const effectiveIsRealProgress =
+        resolvedObj && (resolvedObj.scope === 'quarantined' || resolvedObj.scope === 'infra')
+          ? false
+          : isRealProgress
 
       let suspectedFlagHint: string | undefined
-      if ((effectiveKind === 'finding' || effectiveKind === 'primitive') && !flagVal) {
+      if (
+        (effectiveKind === 'finding' || effectiveKind === 'primitive')
+        && !flagVal
+        && resolvedObj?.scope !== 'quarantined'
+        && resolvedObj?.scope !== 'infra'
+      ) {
         const sm = textBody.match(SUSPECTED_FLAG_RE)
         if (sm?.[1]) {
           const alreadyLogged = events.some(
@@ -866,10 +976,12 @@ export class LclStore {
         duplicateFlag: false,
         flagCount: verifiedCount,
         goalReached,
-        isRealProgress,
+        isRealProgress: effectiveIsRealProgress,
         ...(closeoutDeniedReason ? { closeoutDeniedReason } : {}),
         ...(blockedDeniedReason ? { blockedDeniedReason } : {}),
         ...(suspectedFlagHint ? { suspectedFlagHint } : {}),
+        ...(resolvedObj ? { resolvedObjectId: resolvedObj.id, resolvedObjectScope: resolvedObj.scope } : {}),
+        ...(resolvedObj?.quarantineReason ? { quarantineReason: resolvedObj.quarantineReason } : {}),
         envEpoch,
         status: nextStatus,
       }
@@ -881,7 +993,7 @@ export class LclStore {
     events: LclEvent[],
     activeWorkers: ActiveWorkerView[] = [],
     globalPatterns: CrossPattern[] = [],
-  ): Promise<void> {
+  ) {
     const compiled = compileSynapticMemory({
       meta,
       events,
@@ -892,6 +1004,7 @@ export class LclStore {
     const md = renderStateMarkdown(compiled)
     await atomicWriteText(this.stateFile, md)
     await atomicWriteJson(this.worldFile, compiled.world)
+    return compiled
   }
 
   /** 列出 .lcl/raw/ 下的原始归档文件与行数/字节数（用于按需索引而不塞爆上下文）。 */

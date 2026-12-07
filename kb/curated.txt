@@ -1,0 +1,49 @@
+# 默认 --external 安装的精选集（相对 skills/external/）
+# 只列目录，安装时读取目录内的 SKILL.md。
+
+# 流程与 Web 基础
+secskills/performing-reconnaissance
+secskills/enumerating-network-services
+secskills/testing-web-applications
+secskills/testing-apis
+secskills/exploiting-ssrf
+secskills/exploiting-xxe
+secskills/attacking-jwt
+secskills/attacking-graphql
+secskills/attacking-oauth-oidc
+secskills/attacking-saml
+secskills/attacking-active-directory
+secskills/abusing-adcs
+secskills/attacking-kerberos-delegation
+secskills/escalating-linux-privileges
+secskills/escalating-windows-privileges
+secskills/exploiting-containers
+secskills/exploiting-cloud-platforms
+secskills/transferring-files
+secskills/cracking-passwords
+secskills/analyzing-firmware-images
+secskills/analyzing-binaries
+secskills/reporting-security-findings
+
+# Web 漏洞狩猎与收尾
+claude-bughunter/web2-recon
+claude-bughunter/hunt-auth-bypass
+claude-bughunter/hunt-sqli
+claude-bughunter/hunt-ssrf
+claude-bughunter/hunt-file-upload
+claude-bughunter/hunt-race-condition
+claude-bughunter/hunt-idor
+claude-bughunter/hunt-ssti
+claude-bughunter/evidence-hygiene
+claude-bughunter/triage-validation
+claude-bughunter/report-writing
+
+# 侦察补充
+recon-skills/401-403-bypass
+recon-skills/api-noauth-hunt
+recon-skills/source-leak-hunt
+recon-skills/js-secrets-extraction
+recon-skills/recon-playbook
+
+# Kali 场景与工具手册
+kali-pentest

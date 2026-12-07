@@ -5,12 +5,21 @@
  * 收口（complete）只是申请，收口被拒会明确回传原因。
  */
 import path from 'node:path'
+import { formatKbList, formatKbSearchResult, readKbEntry } from '../memory/kb.js'
+import { normalizeScopeRules } from '../memory/scope.js'
 import { appendCrossPattern, LclStore, loadCrossPatterns } from '../memory/store.js'
 import { clip, compileSynapticMemory, renderStateMarkdown, scrubInline } from '../memory/synapse.js'
-import type { FlagStatus, LclEventKind, LeadKind, NodeStatus, RefuteOutcome } from '../memory/types.js'
+import type { FlagStatus, LclEventKind, LeadKind, NodeStatus, ObjectCoverage, ObjectScope, RefuteOutcome } from '../memory/types.js'
 import { parseLclUri } from '../memory/uri.js'
 import { submitToVerdictGateway } from '../memory/verdict-gateway.js'
-import { renderWorldMarkdown } from '../memory/world.js'
+import {
+  renderGraphMarkdown,
+  renderMatrixMarkdown,
+  renderObjectMarkdown,
+  renderScopeMarkdown,
+  renderWorldMarkdown,
+  resolveGraphObject,
+} from '../memory/world.js'
 import { delegationDepthOf } from '../runtime/dsh-adapter.js'
 import type { OverrideTracker } from '../runtime/guard.js'
 import type { LclLifecycleEngine } from '../runtime/lifecycle.js'
@@ -105,8 +114,15 @@ export function registerLclTools({
           description: '写入类型（默认 finding；传入 flag 参数时自动视为 flag）。',
         },
         text: { type: 'string', description: '高密度实证结论（路径、参数、状态码、关键响应、凭据、失败姿势或目标描述）。' },
-        node: { type: 'string', description: '可选目标/阶段节点名（如 10.0.1.5:8080、web-edge、db-node；省略自动推断）。' },
-        via_node: { type: 'string', description: '可选上游跳板节点名（发现新节点/横向目标时标注来源）。' },
+        node: { type: 'string', description: '可选目标实体句柄或定位符（推荐 lcl://obj/o01 或原始定位符；省略自动推断）。' },
+        via_node: { type: 'string', description: '可选上游跳板/来源实体（如 lcl://obj/o01），自动建立 reaches 有向边与派生视点。' },
+        context: { type: 'string', description: '可选观测命名空间/视点（如 root、via:o01、fs:o01、tenant:A；省略时按 via_node 自动推导）。' },
+        parent: { type: 'string', description: '可选父实体句柄（如 lcl://obj/o01），自动建立 contains 层级归属边。' },
+        alias_of: { type: 'string', description: '可选既有实体句柄（如 lcl://obj/o01），把当前定位符显式归并为该实体的别名（多网卡/多路径）。' },
+        object_type: { type: 'string', description: '可选开放实体类型标签（如 host、service、bucket、binary、module）。' },
+        object_scope: { type: 'string', enum: ['infra', 'quarantined'], description: '可选显式标记非目标基础设施（infra）或隔离区对象（quarantined）。' },
+        coverage_status: { type: 'string', enum: ['unexplored', 'active', 'exhausted'], description: '可选显式更新该实体的探索覆盖状态。' },
+        scope_rules: { type: 'array', items: { type: 'object' }, description: 'kind="init" 时的可选声明式边界规则（ScopeRule[]）。' },
         raw: { type: 'string', description: '可选 .lcl/raw/ 下的原始长输出相对路径。' },
         flag: { type: 'string', description: 'kind="flag" 时的 Flag 原文（也可写在 text 里自动提取，本纪元内幂等去重）。' },
         target_id: { type: 'string', description: 'kind="refute"/"verify" 时指向目标事件 id（如 e004）。' },
@@ -152,6 +168,7 @@ export function registerLclTools({
 
       if (kind === 'init') {
         const ownerSession = agent ? registry.rootKeyOf(ctx, agent) : null
+        const initScopeRules = normalizeScopeRules(args?.scope_rules)
         const meta = await store.init({
           goal: text || '自主任务目标',
           ...(typeof args?.scope === 'string' && args.scope.trim() ? { scope: args.scope } : {}),
@@ -160,6 +177,7 @@ export function registerLclTools({
           autonomous: args?.autonomous !== false,
           ...(ownerSession ? { ownerSession } : {}),
           ...(Array.isArray(args?.forbidden_paths) ? { forbiddenPaths: args.forbidden_paths.map(String) } : {}),
+          ...(initScopeRules ? { scopeRules: initScopeRules } : {}),
           ...(typeof args?.target_hint === 'string' && args.target_hint.trim() ? { targetHint: args.target_hint } : {}),
         })
         if (agent) registry.bind(ctx, agent, store.root)
@@ -234,6 +252,18 @@ export function registerLclTools({
         typeof args?.lead_kind === 'string' && validLeadKinds.has(args.lead_kind)
           ? (args.lead_kind as LeadKind)
           : undefined
+      const objectType = typeof args?.object_type === 'string' && args.object_type.trim() ? args.object_type.trim() : undefined
+      const context = typeof args?.context === 'string' && args.context.trim() ? args.context.trim() : undefined
+      const parentObject = typeof args?.parent === 'string' && args.parent.trim() ? args.parent.trim() : undefined
+      const aliasOf = typeof args?.alias_of === 'string' && args.alias_of.trim() ? args.alias_of.trim() : undefined
+      const objectScope =
+        args?.object_scope === 'infra' || args?.object_scope === 'quarantined'
+          ? (args.object_scope as ObjectScope)
+          : undefined
+      const coverageStatus =
+        args?.coverage_status === 'unexplored' || args?.coverage_status === 'active' || args?.coverage_status === 'exhausted'
+          ? (args.coverage_status as ObjectCoverage)
+          : undefined
 
       const res = await store.appendEvent(
         {
@@ -255,6 +285,12 @@ export function registerLclTools({
           ...(consumeId ? { consumeId } : {}),
           ...(consumeIds ? { consumeIds } : {}),
           ...(leadKind ? { leadKind } : {}),
+          ...(objectType ? { objectType } : {}),
+          ...(context ? { context } : {}),
+          ...(parentObject ? { parentObject } : {}),
+          ...(aliasOf ? { aliasOf } : {}),
+          ...(objectScope ? { objectScope } : {}),
+          ...(coverageStatus ? { coverageStatus } : {}),
         },
         { activeWorkers, globalPatterns },
       )
@@ -474,18 +510,27 @@ export function registerLclTools({
         }
       }
 
+      const objTag = res.resolvedObjectId ? ` · lcl://obj/${res.resolvedObjectId}` : ''
+      const scopeWarn =
+        res.resolvedObjectScope === 'quarantined'
+          ? ` | ⚠️ 边界隔离 [quarantined]：${res.quarantineReason ?? '命中作业边界拒绝规则'}（不计入主图与突破动量；请调 lcl_read(uri="lcl://scope") 确认合法范围）`
+          : res.resolvedObjectScope === 'infra'
+            ? ' | ℹ️ 已标记为非目标基础设施 [infra]（自动退出活跃调度）'
+            : ''
+
       return {
         ok: true,
-        message: `已写入 ${res.event.id} (${res.event.kind} · [${res.event.section}])${res.event.kind === 'flag' ? ` · 本纪元已验收=${gatewayFlagCount}` : ''}${res.isRealProgress ? ' · 计入进展' : ' · 不构成新进展'}${stopSummary}`,
+        message: `已写入 ${res.event.id} (${res.event.kind} · [${res.event.section}])${objTag}${res.event.kind === 'flag' ? ` · 本纪元已验收=${gatewayFlagCount}` : ''}${res.isRealProgress ? ' · 计入进展' : ' · 不构成新进展'}${scopeWarn}${stopSummary}`,
       }
     },
   })
 
-  // Tool 2: lcl_read — lossless section re-activation, refuter/verifier brief, keyword recall, or raw/ inspection
+  // Tool 2: lcl_read — lossless section re-activation, refuter/verifier brief, keyword recall, raw/ inspection, or offline KB
   ctx.tools.register({
     name: 'lcl_read',
     description:
-      '按需无损读取 LCL 共享介质：优先传伪协议 uri（如 lcl://world、lcl://leads、lcl://node/<id>、lcl://refute/<eXXX>、lcl://raw/list、lcl://raw/<文件>?pattern=<正则>#L1-L80）；'
+      '按需无损读取 LCL 共享介质与离线渗透知识库：优先传伪协议 uri（如 lcl://graph、lcl://obj/<id>[/children|/neighbors]、lcl://matrix、lcl://scope、lcl://world、lcl://leads、lcl://node/<id>、lcl://refute/<eXXX>、lcl://raw/<文件>?pattern=<正则>#L1-L80、'
+      + '以及离线知识库 lcl://kb、lcl://kb/search?q=<关键词>、lcl://kb/gtfo/<命令>、lcl://kb/pat/<主题>、lcl://kb/<id>?pattern=<正则>#L1-L120）；'
       + '也兼容 view/section/refute_id/query/raw 参数；省略参数返回完整 state.md。',
     parameters: {
       type: 'object',
@@ -493,12 +538,12 @@ export function registerLclTools({
         uri: {
           type: 'string',
           description:
-            '推荐伪协议句柄：lcl://world | lcl://leads | lcl://node/<id> | lcl://section/<名> | lcl://raw/list | lcl://raw/<文件>?pattern=<正则>#L1-L80 | lcl://refute/<eXXX> | lcl://state。',
+            '推荐伪协议句柄：lcl://scope | lcl://graph[?include=all] | lcl://obj/<id>[/children|/neighbors] | lcl://matrix[?obj=<id>&kind=<kind>] | lcl://world | lcl://leads | lcl://node/<id> | lcl://section/<名> | lcl://raw/list | lcl://raw/<文件>?pattern=<正则>#L1-L80 | lcl://refute/<eXXX> | lcl://state | lcl://kb | lcl://kb/search?q=<词> | lcl://kb/gtfo/<命令> | lcl://kb/pat/<主题> | lcl://kb/<id>#L1-L120。',
         },
         view: {
           type: 'string',
-          enum: ['world', 'leads', 'node'],
-          description: '可选工作记忆视图：world=世界节点图，leads=全部未消费关键线索全文，node=指定节点与上游详情。',
+          enum: ['world', 'leads', 'node', 'scope', 'graph', 'obj', 'matrix'],
+          description: '可选工作记忆视图：graph=规范实体关系图，obj=单实体档案，matrix=覆盖率缺口矩阵，scope=作业边界规则，world/leads/node=兼容视图。',
         },
         node: { type: 'string', description: '配合 view="node" 使用，查看指定节点及其直接上游的无损记录。' },
         section: { type: 'string', description: '要原样展开并突触再激活的休眠/死路区块名（支持模糊匹配）。' },
@@ -517,20 +562,71 @@ export function registerLclTools({
     output: textOut(),
     isConcurrencySafe: () => true,
     async execute(args: any, exec: any) {
-      const storePath = await registry.resolveStorePath(ctx, args?.store, exec?.agent, false)
-      const store = new LclStore(storePath)
-
       const resolvedArgs: any = { ...(args ?? {}) }
       const rawUriInput =
         (typeof args?.uri === 'string' && args.uri.trim())
         || (typeof args?.raw === 'string' && /^lcl:\/\//i.test(args.raw.trim()) ? args.raw.trim() : '')
         || (typeof args?.section === 'string' && /^lcl:\/\//i.test(args.section.trim()) ? args.section.trim() : '')
         || (typeof args?.query === 'string' && /^lcl:\/\//i.test(args.query.trim()) ? args.query.trim() : '')
+      let parsedUri: ReturnType<typeof parseLclUri> = null
       if (rawUriInput) {
-        const parsed = parseLclUri(rawUriInput)
-        if (!parsed) {
+        parsedUri = parseLclUri(rawUriInput)
+        if (!parsedUri) {
           return { ok: false, message: `无法解析的 LCL URI: ${rawUriInput}` }
         }
+        if (parsedUri.kind === 'kb') {
+          const kbDir = lifecycle.config.kbDir
+          if (parsedUri.action === 'list') {
+            return {
+              ok: true,
+              message: formatKbList({
+                ...(kbDir !== undefined ? { kbDir } : {}),
+                ...(parsedUri.pack ? { pack: parsedUri.pack } : {}),
+                ...(parsedUri.context ? { context: parsedUri.context } : {}),
+              }),
+            }
+          }
+          if (parsedUri.action === 'curated') {
+            return {
+              ok: true,
+              message: formatKbList({
+                ...(kbDir !== undefined ? { kbDir } : {}),
+                curatedOnly: true,
+              }),
+            }
+          }
+          if (parsedUri.action === 'search') {
+            return {
+              ok: true,
+              message: formatKbSearchResult(parsedUri.query ?? '', {
+                ...(kbDir !== undefined ? { kbDir } : {}),
+                ...(parsedUri.pack ? { pack: parsedUri.pack } : {}),
+                ...(parsedUri.limit !== undefined ? { limit: parsedUri.limit } : {}),
+              }),
+            }
+          }
+          return readKbEntry(parsedUri.target ?? '', {
+            ...(kbDir !== undefined ? { kbDir } : {}),
+            ...(parsedUri.pattern || resolvedArgs.pattern ? { pattern: parsedUri.pattern ?? resolvedArgs.pattern } : {}),
+            ...(parsedUri.startLine !== undefined
+              ? { startLine: parsedUri.startLine }
+              : typeof resolvedArgs.start_line === 'number'
+                ? { startLine: resolvedArgs.start_line }
+                : {}),
+            ...(parsedUri.maxLines !== undefined
+              ? { maxLines: parsedUri.maxLines }
+              : typeof resolvedArgs.lines === 'number'
+                ? { maxLines: resolvedArgs.lines }
+                : {}),
+          })
+        }
+      }
+
+      const storePath = await registry.resolveStorePath(ctx, args?.store, exec?.agent, false)
+      const store = new LclStore(storePath)
+
+      if (parsedUri) {
+        const parsed = parsedUri
         delete resolvedArgs.raw
         delete resolvedArgs.view
         delete resolvedArgs.node
@@ -538,8 +634,19 @@ export function registerLclTools({
         delete resolvedArgs.refute_id
         delete resolvedArgs.verify_brief
         delete resolvedArgs.query
-        if (parsed.kind === 'world' || parsed.kind === 'leads') {
+        if (parsed.kind === 'world' || parsed.kind === 'leads' || parsed.kind === 'scope') {
           resolvedArgs.view = parsed.kind
+        } else if (parsed.kind === 'graph') {
+          resolvedArgs.view = 'graph'
+          resolvedArgs._includeAll = Boolean(parsed.includeAll)
+        } else if (parsed.kind === 'obj') {
+          resolvedArgs.view = 'obj'
+          resolvedArgs.node = parsed.target
+          resolvedArgs._subview = parsed.subview ?? 'overview'
+        } else if (parsed.kind === 'matrix') {
+          resolvedArgs.view = 'matrix'
+          if (parsed.obj) resolvedArgs._objFilter = parsed.obj
+          if (parsed.leadKind) resolvedArgs._kindFilter = parsed.leadKind
         } else if (parsed.kind === 'node') {
           resolvedArgs.view = 'node'
           resolvedArgs.node = parsed.node
@@ -590,6 +697,62 @@ export function registerLclTools({
         maxRefutesPerSection: lifecycle.config.maxRefutesPerSection,
         maxRefutesPerEpoch: lifecycle.config.maxRefutesPerEpoch,
       })
+
+      if (resolvedArgs.view === 'scope') {
+        const rules = [
+          ...(Array.isArray(compiled.effectiveMeta.scopeRules) ? compiled.effectiveMeta.scopeRules : []),
+          ...(Array.isArray(lifecycle.config.scopeRules) ? lifecycle.config.scopeRules : []),
+        ]
+        return {
+          ok: true,
+          message: renderScopeMarkdown(rules, compiled.effectiveEnvEpoch, compiled.effectiveMeta.targetHint),
+        }
+      }
+
+      if (resolvedArgs.view === 'graph') {
+        return {
+          ok: true,
+          message: renderGraphMarkdown(compiled.world, compiled.effectiveMeta.goal, {
+            includeAll: Boolean(resolvedArgs._includeAll),
+          }),
+        }
+      }
+
+      if (resolvedArgs.view === 'matrix') {
+        return {
+          ok: true,
+          message: renderMatrixMarkdown(compiled.world, {
+            ...(resolvedArgs._objFilter ? { objFilter: String(resolvedArgs._objFilter) } : {}),
+            ...(resolvedArgs._kindFilter ? { kindFilter: String(resolvedArgs._kindFilter) } : {}),
+          }),
+        }
+      }
+
+      if (resolvedArgs.view === 'obj' && typeof resolvedArgs.node === 'string' && resolvedArgs.node.trim()) {
+        const ref = resolvedArgs.node.trim()
+        const obj =
+          resolveGraphObject(compiled.world.graph, ref, 'root')
+          ?? compiled.world.graph.objects.find(
+            (o) =>
+              o.id.toLowerCase() === ref.toLowerCase()
+              || o.primaryKey.toLowerCase().includes(ref.toLowerCase())
+              || o.locators.some((l) => l.canonical.toLowerCase().includes(ref.toLowerCase())),
+          )
+        if (!obj) {
+          const avail = compiled.world.graph.objects.map((o) => `${o.id}(${o.primaryKey})`).join(', ')
+          return { ok: false, message: `未找到实体 "${ref}"（可用实体: ${avail || '无'}）` }
+        }
+        lifecycle.markSectionExpanded(store.root, obj.primaryKey, events.at(-1)?.seq ?? 0)
+        return {
+          ok: true,
+          message: renderObjectMarkdown(
+            compiled.world,
+            obj,
+            events,
+            (resolvedArgs._subview as 'overview' | 'children' | 'neighbors') ?? 'overview',
+          ),
+        }
+      }
 
       if (resolvedArgs.view === 'world') {
         return { ok: true, message: renderWorldMarkdown(compiled.world, compiled.effectiveMeta.goal) }
@@ -671,7 +834,13 @@ export function registerLclTools({
         if (target.event.raw) {
           rawSnippet = await store.readRaw(target.event.raw, { startLine: 1, maxLines: 40 }).catch(() => undefined)
         }
-        return { ok: true, message: buildRefuterBrief(target, rawSnippet) }
+        return {
+          ok: true,
+          message: buildRefuterBrief(target, rawSnippet, {
+            ...(lifecycle.config.kbDir !== undefined ? { kbDir: lifecycle.config.kbDir } : {}),
+            ...(lifecycle.config.enableKbHints !== undefined ? { enableKbHints: lifecycle.config.enableKbHints } : {}),
+          }),
+        }
       }
 
       if (typeof resolvedArgs.section === 'string' && resolvedArgs.section.trim()) {

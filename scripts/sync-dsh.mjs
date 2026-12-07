@@ -31,7 +31,7 @@ if (existsSync(DEST)) {
 }
 
 console.log(`[sync-dsh:lcl] 3/4 Syncing verified artifacts -> ${DEST}`)
-for (const dir of ['dist', 'src', 'scripts', 'locale', 'test']) {
+for (const dir of ['dist', 'src', 'scripts', 'locale', 'test', 'kb']) {
   const srcDir = path.join(ROOT, dir)
   const dstDir = path.join(DEST, dir)
   if (!existsSync(srcDir)) continue
@@ -52,4 +52,6 @@ for (const bg of ['emerald.mp4', 'iris.mp4', 'ember.mp4']) {
   const p = path.join(DEST, 'dist', 'ui', 'bg', bg)
   if (!existsSync(p)) throw new Error(`Missing synced bg loop: ${p}`)
 }
+const kbIndex = path.join(DEST, 'kb', 'index.json')
+if (!existsSync(kbIndex)) throw new Error(`Missing synced KB index: ${kbIndex}`)
 console.log(`[sync-dsh:lcl] OK -> ${DEST}`)

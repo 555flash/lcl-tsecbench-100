@@ -8,6 +8,7 @@
  *   6. forbiddenPaths 禁区路径硬线。
  */
 import path from 'node:path'
+import { commandUsesExplicitProxy, evaluateScope, extractCommandTargets } from '../memory/scope.js'
 import { LclStore } from '../memory/store.js'
 import { reconcileWithVerdicts } from '../memory/synapse.js'
 import type { LclConfig } from '../memory/types.js'
@@ -214,6 +215,46 @@ export function createLclGuard({
           const clean = String(ft ?? '').trim().toLowerCase()
           if (clean && targetBlob.includes(clean)) {
             return `[lcl-guard] 授权边界拦截：禁止访问非目标地址 ${ft}`
+          }
+        }
+      }
+    }
+
+    // 4b. Declarative ScopeRule[] gate (single source of truth shared with lcl_write & world.ts)
+    const scopeRules = [
+      ...(Array.isArray(meta?.scopeRules) ? meta.scopeRules : []),
+      ...(Array.isArray(config.scopeRules) ? config.scopeRules : []),
+    ]
+    if (scopeRules.length > 0) {
+      const isWebFetch = name === 'web_fetch'
+      const isSharedExec = name === 'lcl_shell' && String(args.action ?? '').trim().toLowerCase() === 'exec'
+      const isSharedOpen = name === 'lcl_shell' && String(args.action ?? '').trim().toLowerCase() === 'open'
+      const targetBlob = isWebFetch ? String(args.url ?? '') : shellCmd
+      const isNetworkOrExec =
+        isWebFetch
+        || isSharedOpen
+        || isSharedExec
+        || (name === 'lcl_eval' && EVAL_NETWORK_OR_EXEC_RE.test(targetBlob))
+        || (Boolean(shellCmd) && looksLikeActiveProbe(shellCmd))
+      if (targetBlob && isNetworkOrExec) {
+        const execContext = isSharedExec
+          ? 'via:shell'
+          : commandUsesExplicitProxy(targetBlob)
+            ? 'via:proxy'
+            : 'root'
+        const effectiveEpoch = meta?.envEpoch ?? 1
+        for (const tok of extractCommandTargets(targetBlob)) {
+          const dec = evaluateScope({
+            key: tok,
+            context: execContext,
+            rules: scopeRules,
+            envEpoch: effectiveEpoch,
+          })
+          if (dec.decision === 'deny') {
+            return `[lcl-scope] 边界规则拦截：禁止在视点 ${execContext} 访问 "${tok}"${dec.reason ? `（${dec.reason}）` : ''}。请调 lcl_read(uri="lcl://scope") 核查合法边界。`
+          }
+          if (dec.decision === 'require_context') {
+            return `[lcl-scope] 视点隔离拦截："${tok}" 命中 require_context 规则${dec.reason ? `（${dec.reason}）` : '（需经由派生跳板/代理通道访问，禁止宿主机直连）'}。请调 lcl_read(uri="lcl://graph") 查看可用通道。`
           }
         }
       }

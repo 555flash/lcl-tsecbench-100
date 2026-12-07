@@ -830,6 +830,7 @@ export function compileSynapticMemory({
     sections,
     effectiveEnvEpoch,
     claims,
+    meta: effectiveMeta,
   })
 
   return {
@@ -1028,6 +1029,7 @@ export function renderBoard({
   depth = 0,
   contextPct = null,
   focusNode = undefined,
+  kbHintLine = undefined,
   nowMs: _nowMs = Date.now(),
 }: {
   compiled: CompiledMemory
@@ -1037,6 +1039,7 @@ export function renderBoard({
   depth?: number
   contextPct?: number | null
   focusNode?: string | undefined
+  kbHintLine?: string | undefined
   nowMs?: number
 }): string {
   const {
@@ -1307,6 +1310,9 @@ export function renderBoard({
     for (const p of matchedPatterns.slice(0, 2)) {
       p3.push(`  - [${p.challenge}] ${clip(p.summary, 100)}`)
     }
+  }
+  if (kbHintLine && kbHintLine.trim()) {
+    p3.push(kbHintLine.trim())
   }
 
   const MAX_BOARD = depth === 0 ? 3600 : 3200

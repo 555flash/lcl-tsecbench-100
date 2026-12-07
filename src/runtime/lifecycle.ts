@@ -8,6 +8,7 @@
  *   4. 无人值守目标续航：目标未达成前拦截 Commander 早停（onTurnStopping），驱动持续推进 + 待反证死路扇出 + 压缩无损恢复。
  */
 import { existsSync } from 'node:fs'
+import { formatKbHintLine, suggestKbHints } from '../memory/kb.js'
 import { LclStore, loadCrossPatterns } from '../memory/store.js'
 import {
   clip,
@@ -1326,6 +1327,25 @@ export class LclLifecycleEngine {
       return ''
     }
     const focusNode = depth > 0 && agent?.session?.id ? this.workers.get(agent.session.id)?.section : undefined
+    let kbHintLine: string | undefined
+    if (this.config.enableKbHints !== false && compiled.effectiveMeta.status === 'active') {
+      const recentTexts = (
+        focusNode
+          ? events.filter((e) => (e.nodeId ?? e.section).toLowerCase() === focusNode.toLowerCase()).slice(-6)
+          : events.slice(-8)
+      ).map((e) => `${e.section} ${e.text}`)
+      const kbBlob = [
+        compiled.effectiveMeta.goal,
+        compiled.effectiveMeta.targetHint ?? '',
+        ...compiled.pendingRefutes.slice(0, 3).map((d) => `${d.event.section} ${d.event.text}`),
+        ...recentTexts,
+      ].join('\n')
+      const hints = suggestKbHints(kbBlob, {
+        ...(this.config.kbDir !== undefined ? { kbDir: this.config.kbDir } : {}),
+        maxHints: 3,
+      })
+      kbHintLine = formatKbHintLine(hints) || undefined
+    }
     return renderBoard({
       compiled,
       activeWorkers: active,
@@ -1334,6 +1354,7 @@ export class LclLifecycleEngine {
       depth,
       contextPct: pct,
       focusNode,
+      kbHintLine,
     })
   }
 

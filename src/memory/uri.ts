@@ -4,6 +4,10 @@
  * 把繁琐的多参数工具调用压缩为单一可读语义句柄，同时允许看板/工具回显直接输出
  * 可复制执行的 URI：
  *   - lcl://world
+ *   - lcl://scope
+ *   - lcl://graph[?include=all] | lcl://assets
+ *   - lcl://obj/<id>[/children|/neighbors] | lcl://asset/<id> | lcl://entity/<id>
+ *   - lcl://matrix[?obj=<id>&kind=<kind>] | lcl://gaps
  *   - lcl://leads
  *   - lcl://state
  *   - lcl://verify
@@ -12,10 +16,18 @@
  *   - lcl://refute/<eventId>
  *   - lcl://search?q=<keyword> | lcl://query/<keyword>
  *   - lcl://raw/list | lcl://raw/<file>?pattern=<re>&start=<n>&lines=<n>#L10-L50
+ *   - lcl://kb | lcl://kb/list?pack=... | lcl://kb/curated
+ *   - lcl://kb/search?q=<keyword>&pack=<optional>&limit=<n>
+ *   - lcl://kb/gtfo/<bin> | lcl://kb/gtfo?context=suid
+ *   - lcl://kb/pat/<topic> | lcl://kb/<id>[/<subpath>][?pattern=<re>&start=<n>&lines=<n>][#L1-L120]
  */
 
 export type ParsedLclUri =
   | { kind: 'world' }
+  | { kind: 'scope' }
+  | { kind: 'graph'; includeAll?: boolean }
+  | { kind: 'obj'; target: string; subview?: 'overview' | 'children' | 'neighbors' }
+  | { kind: 'matrix'; obj?: string; leadKind?: string }
   | { kind: 'leads' }
   | { kind: 'state' }
   | { kind: 'verify' }
@@ -26,6 +38,18 @@ export type ParsedLclUri =
   | {
       kind: 'raw'
       raw: string
+      pattern?: string
+      startLine?: number
+      maxLines?: number
+    }
+  | {
+      kind: 'kb'
+      action: 'list' | 'curated' | 'search' | 'read'
+      target?: string
+      query?: string
+      pack?: string
+      context?: string
+      limit?: number
       pattern?: string
       startLine?: number
       maxLines?: number
@@ -67,6 +91,31 @@ export function parseLclUri(input: string): ParsedLclUri | null {
   switch (host) {
     case 'world':
       return { kind: 'world' }
+    case 'scope':
+      return { kind: 'scope' }
+    case 'graph':
+    case 'assets': {
+      const inc = (params.get('include') ?? '').trim().toLowerCase()
+      return { kind: 'graph', ...(inc === 'all' || inc === '1' || inc === 'true' ? { includeAll: true } : {}) }
+    }
+    case 'obj':
+    case 'asset':
+    case 'entity': {
+      if (!rest) return { kind: 'graph' }
+      const segs = rest.split('/').filter(Boolean)
+      const lastLc = segs.length >= 2 ? segs[segs.length - 1]!.toLowerCase() : ''
+      if (lastLc === 'children' || lastLc === 'neighbors') {
+        const target = segs.slice(0, -1).join('/')
+        return target ? { kind: 'obj', target, subview: lastLc } : { kind: 'graph' }
+      }
+      return { kind: 'obj', target: rest, subview: 'overview' }
+    }
+    case 'matrix':
+    case 'gaps': {
+      const obj = (params.get('obj') ?? params.get('asset') ?? params.get('node') ?? rest).trim() || undefined
+      const leadKind = (params.get('kind') ?? '').trim() || undefined
+      return { kind: 'matrix', ...(obj ? { obj } : {}), ...(leadKind ? { leadKind } : {}) }
+    }
     case 'leads':
       return { kind: 'leads' }
     case 'state':
@@ -113,6 +162,65 @@ export function parseLclUri(input: string): ParsedLclUri | null {
       return {
         kind: 'raw',
         raw: file,
+        ...(pattern ? { pattern } : {}),
+        ...(startLine !== undefined ? { startLine } : {}),
+        ...(maxLines !== undefined ? { maxLines } : {}),
+      }
+    }
+    case 'kb':
+    case 'skill':
+    case 'skills': {
+      const pack = params.get('pack')?.trim() || undefined
+      const context = params.get('context')?.trim() || undefined
+      const qsLimit = params.get('limit')
+      const limit = qsLimit && /^\d+$/.test(qsLimit) ? Number.parseInt(qsLimit, 10) : undefined
+      const qParam = (params.get('q') ?? params.get('query'))?.trim() || undefined
+
+      let startLine: number | undefined
+      let maxLines: number | undefined
+      const fragMatch = fragment.match(/^L?(\d+)(?:-L?(\d+))?$/i)
+      if (fragMatch) {
+        const from = Math.max(1, Number.parseInt(fragMatch[1]!, 10))
+        startLine = from
+        if (fragMatch[2]) {
+          const to = Math.max(from, Number.parseInt(fragMatch[2], 10))
+          maxLines = to - from + 1
+        }
+      }
+      const qsStart = params.get('start') ?? params.get('start_line')
+      if (qsStart && /^\d+$/.test(qsStart)) startLine = Math.max(1, Number.parseInt(qsStart, 10))
+      const qsLines = params.get('lines')
+      if (qsLines && /^\d+$/.test(qsLines)) maxLines = Math.max(1, Number.parseInt(qsLines, 10))
+      const pattern = params.get('pattern')?.trim() || undefined
+
+      const restLc = rest.toLowerCase()
+      if (!rest || restLc === 'list' || restLc === 'index') {
+        if (qParam) {
+          return { kind: 'kb', action: 'search', query: qParam, ...(pack ? { pack } : {}), ...(limit ? { limit } : {}) }
+        }
+        return { kind: 'kb', action: 'list', ...(pack ? { pack } : {}), ...(context ? { context } : {}) }
+      }
+      if (restLc === 'curated') {
+        return { kind: 'kb', action: 'curated' }
+      }
+      if (restLc === 'gtfo' || restLc === 'gtfobins') {
+        return {
+          kind: 'kb',
+          action: 'list',
+          pack: 'gtfobins',
+          ...(context ? { context } : {}),
+        }
+      }
+      if (restLc === 'search' || restLc.startsWith('search/')) {
+        const subQ = rest.length > 6 ? rest.slice(7).trim() : ''
+        const q = qParam || subQ
+        if (!q) return { kind: 'kb', action: 'list', ...(pack ? { pack } : {}) }
+        return { kind: 'kb', action: 'search', query: q, ...(pack ? { pack } : {}), ...(limit ? { limit } : {}) }
+      }
+      return {
+        kind: 'kb',
+        action: 'read',
+        target: rest,
         ...(pattern ? { pattern } : {}),
         ...(startLine !== undefined ? { startLine } : {}),
         ...(maxLines !== undefined ? { maxLines } : {}),

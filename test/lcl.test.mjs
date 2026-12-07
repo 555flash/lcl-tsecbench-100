@@ -4,9 +4,12 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   appendCrossPattern,
   apply,
+  buildRefuterBrief,
+  canonicalizeLocator,
   classifyDeadEnd,
   classifyWorkerRole,
   compileSynapticMemory,
@@ -14,20 +17,38 @@ import {
   desiredEffortForRole,
   evaluateCampaignClosure,
   evaluateCampaignMomentum,
+  evaluateScope,
+  extractCommandTargets,
   extractPatternFingerprints,
   extractTargetDeadEndId,
+  formatKbHintLine,
+  isReentrancyRejection,
+  isStrictLclAgent,
+  LclAgentDriver,
   LclEvalPool,
   LclStore,
   loadCrossPatterns,
+  loadKbIndex,
+  matchesCidr,
   parseLclUri,
+  readKbEntry,
   renderBoard,
   renderWorldMarkdown,
+  resolveGraphObject,
   sanitizePatternText,
+  searchKb,
   submitToVerdictGateway,
+  suggestKbHints,
   WorkerLoopDetector,
 } from '../index.js'
 import { buildSeaPayload, createLclUiRequestHandler } from '../ui-host.js'
-import { evaluateMountInventory } from './mount-check.mjs'
+import {
+  evaluateMinimalMount,
+  evaluateMountInventory,
+  MINIMAL_FORBIDDEN_MODULES,
+  MINIMAL_REQUIRED_SERVICES,
+  MINIMAL_REQUIRED_TOOLS,
+} from './mount-check.mjs'
 
 function createMockDshHost(workDir) {
   const tools = new Map()
@@ -50,9 +71,11 @@ function createMockDshHost(workDir) {
   }
 
   const emit = async (event, ...args) => {
+    let result
     for (const fn of listeners.get(event) ?? []) {
-      await fn(...args)
+      result = await fn(...args)
     }
+    return result
   }
 
   const ctx = {
@@ -2932,6 +2955,860 @@ test('Phase D: lcl:// URI routing, external schema pruning, pre-submit guards, t
     else process.env.LCL_FORBIDDEN_PATHS = prevFPaths
     if (prevFTargets === undefined) delete process.env.LCL_FORBIDDEN_TARGETS
     else process.env.LCL_FORBIDDEN_TARGETS = prevFTargets
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// v1.4 宿主洁净内核：单飞驱动器 / pre-step 消费 / standalone 语义 / 最小 Profile 门禁
+// ---------------------------------------------------------------------------
+
+/** 构造一个最小可用的 driver ctx（可选提供 withoutInitiator）。 */
+function makeDriverCtx({ withoutInitiator } = {}) {
+  const calls = { withoutInitiator: 0 }
+  const ctx = {
+    get(service) {
+      if (service !== 'agents') return undefined
+      if (!withoutInitiator) return { get: () => undefined }
+      return {
+        get: () => undefined,
+        withoutInitiator(operation) {
+          calls.withoutInitiator += 1
+          return withoutInitiator(operation)
+        },
+      }
+    },
+  }
+  ctx.root = ctx
+  return { ctx, calls }
+}
+
+test('v1.4 LclAgentDriver: per-key single-flight keeps ordering, distinct keys run concurrently', async () => {
+  const { ctx } = makeDriverCtx()
+  const driver = new LclAgentDriver(ctx)
+  const order = []
+  let concurrent = 0
+  let maxConcurrent = 0
+
+  const task = (key, label, delay) => () => new Promise((resolve) => {
+    concurrent += 1
+    maxConcurrent = Math.max(maxConcurrent, concurrent)
+    setTimeout(() => {
+      order.push(`${key}:${label}`)
+      concurrent -= 1
+      resolve()
+    }, delay)
+  })
+
+  driver.enqueue('a', task('a', 1, 12))
+  driver.enqueue('a', task('a', 2, 1))
+  driver.enqueue('a', task('a', 3, 1))
+  driver.enqueue('b', task('b', 1, 1))
+
+  assert.equal(driver.pendingCount('a'), 3)
+  await driver.flush()
+
+  assert.deepEqual(order.filter((x) => x.startsWith('a:')), ['a:1', 'a:2', 'a:3'], 'same key must be strictly serial')
+  assert.equal(driver.pendingCount(), 0, 'queue must drain completely')
+  assert.ok(maxConcurrent >= 2, 'different keys must be able to overlap')
+  driver.dispose()
+})
+
+test('v1.4 LclAgentDriver: dedupeKey coalesces duplicates and rejects work after dispose', async () => {
+  const { ctx } = makeDriverCtx()
+  const driver = new LclAgentDriver(ctx)
+  let ran = 0
+
+  assert.equal(driver.enqueue('k', () => { ran += 1 }, { dedupeKey: 'same' }), true)
+  assert.equal(driver.enqueue('k', () => { ran += 1 }, { dedupeKey: 'same' }), false, 'duplicate must be coalesced')
+  assert.equal(driver.enqueue('k', () => { ran += 1 }, { dedupeKey: 'other' }), true)
+  await driver.flush()
+  assert.equal(ran, 2)
+
+  driver.dispose()
+  assert.equal(driver.enqueue('k', () => { ran += 1 }), false, 'disposed driver must refuse new work')
+  await driver.flush()
+  assert.equal(ran, 2, 'refused work must never run')
+})
+
+test('v1.4 LclAgentDriver: dispose drops queued tasks that have not started', async () => {
+  const { ctx } = makeDriverCtx()
+  const driver = new LclAgentDriver(ctx)
+  let ran = 0
+  driver.enqueue('q', () => { ran += 1 })
+  driver.dispose()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(ran, 0, 'queued task must be discarded by dispose')
+})
+
+test('v1.4 LclAgentDriver: runs inside withoutInitiator and retries reentrancy rejections', async () => {
+  const { ctx, calls } = makeDriverCtx({ withoutInitiator: (operation) => operation() })
+  const driver = new LclAgentDriver(ctx, { maxReentryRetries: 3 })
+  let attempts = 0
+
+  driver.enqueue('retry', () => {
+    attempts += 1
+    if (attempts <= 2) {
+      throw new Error('session append cannot reenter while another append is being published')
+    }
+  })
+
+  await driver.flush()
+  assert.equal(attempts, 3, 'task must be retried until it stops being rejected')
+  assert.equal(driver.reentryRetryCount(), 2, 'retry counter must record both rejections')
+  assert.ok(calls.withoutInitiator >= 1, 'driver work must run under withoutInitiator')
+})
+
+test('v1.4 LclAgentDriver: non-reentrancy errors are not retried and never escape', async () => {
+  const { ctx } = makeDriverCtx()
+  const driver = new LclAgentDriver(ctx)
+  let attempts = 0
+  driver.enqueue('boom', () => {
+    attempts += 1
+    throw new Error('unrelated failure')
+  })
+  await driver.flush()
+  assert.equal(attempts, 1, 'unrelated errors must not be retried')
+  assert.equal(driver.reentryRetryCount(), 0)
+
+  let after = 0
+  driver.enqueue('boom', () => { after += 1 })
+  await driver.flush()
+  assert.equal(after, 1, 'a failed task must not poison the queue')
+})
+
+test('v1.4 isReentrancyRejection: recognises the DSH publication guard only', () => {
+  assert.equal(isReentrancyRejection(new Error('session append cannot reenter while another append is being published')), true)
+  assert.equal(isReentrancyRejection('cannot reenter'), true)
+  assert.equal(isReentrancyRejection(new Error('append cannot reenter')), true)
+  assert.equal(isReentrancyRejection(new Error('ENOENT: no such file')), false)
+  assert.equal(isReentrancyRejection(undefined), false)
+  assert.equal(isReentrancyRejection(null), false)
+})
+
+test('v1.4 agent/pre-step: consumes pending effort in-hook, escalates exactly once, and always returns next()', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'lcl-prestep-'))
+  try {
+    const { ctx, emit, agentsMap, tools } = createMockDshHost(dir)
+    await apply(ctx, {
+      defaultWorkerTimeoutMs: 60_000,
+      stallSteps: 2,
+      stallKillSteps: 0,
+      globalPatternsPath: path.join(dir, 'patterns.jsonl'),
+    })
+
+    const cmd = makeAgent('cmd-1', { depth: 0 })
+    const w1 = makeAgent('w-pre', { depth: 1, parentSession: 'cmd-1', name: 'worker-pre' })
+    agentsMap.set('cmd-1', cmd)
+    agentsMap.set('w-pre', w1)
+
+    await tools.get('lcl_write').execute({ kind: 'init', text: 'pre-step 档位消费', expected_flags: 1 }, { agent: cmd })
+    await emit('subagent/start', { id: 'w-pre', parentSessionId: 'cmd-1', name: 'worker-pre', task: 'probe' })
+    assert.equal(w1.selectedModels.at(-1)?.reasoningEffort, 'low')
+
+    await emit('session/event', w1.session, { type: 'step/start' })
+    await emit('session/event', w1.session, { type: 'step/start' })
+
+    const sentinel = { decision: 'continue' }
+    let nextCalls = 0
+    const returned = await emit('agent/pre-step', { agent: w1 }, async () => {
+      nextCalls += 1
+      return sentinel
+    })
+
+    assert.equal(nextCalls, 1, 'pre-step waterfall must always call next()')
+    assert.equal(returned, sentinel, 'pre-step must return next() verbatim')
+    assert.equal(w1.selectedModels.at(-1)?.reasoningEffort, 'high', 'pending effort must be consumed in the hook')
+
+    // 兜底任务随后运行，不得二次升档。
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const highs = w1.selectedModels.filter((m) => m.reasoningEffort === 'high')
+    assert.equal(highs.length, 1, 'effort must be applied exactly once across hook + driver fallback')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('v1.4 standalone registry: no agentPresets means the root agent belongs to LCL, foreign presets still rejected', () => {
+  const bareCtx = { get: () => undefined }
+  const bareAgent = { session: { id: 's1', header: {} } }
+  const lclAgent = { session: { id: 's2', header: { agentPreset: 'lcl' } } }
+  const foreignAgent = { session: { id: 's3', header: { agentPreset: 'standard' } } }
+
+  assert.equal(isStrictLclAgent(bareCtx, bareAgent, true), true, 'standalone: preset-less root is LCL')
+  assert.equal(isStrictLclAgent(bareCtx, bareAgent, false), false, 'preset mode: preset-less root is not LCL')
+  assert.equal(isStrictLclAgent(bareCtx, lclAgent, true), true)
+  assert.equal(isStrictLclAgent(bareCtx, lclAgent, false), true)
+  assert.equal(isStrictLclAgent(bareCtx, foreignAgent, true), false, 'standalone must still reject foreign presets')
+  assert.equal(isStrictLclAgent(bareCtx, foreignAgent, false), false)
+  assert.equal(isStrictLclAgent(bareCtx, undefined, true), false, 'missing agent is never LCL')
+})
+
+test('v1.4 standalone apply: mounts without agentPresets and still tracks subagents', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'lcl-standalone-'))
+  try {
+    const { ctx, emit, agentsMap, tools } = createMockDshHost(dir)
+    // 独立模式：宿主完全没有 agentPresets 服务。
+    const bareGet = ctx.get.bind(ctx)
+    ctx.get = (service) => (service === 'agentPresets' ? undefined : bareGet(service))
+
+    await apply(ctx, {
+      standalone: true,
+      globalPatternsPath: path.join(dir, 'patterns.jsonl'),
+    })
+
+    assert.ok(tools.has('lcl_write'), 'tools must register without agentPresets')
+    assert.ok(tools.has('lcl_write'), 'lcl_write must be available in standalone mode')
+
+    const cmd = makeAgent('cmd-1', { depth: 0 })
+    cmd.session.header.agentPreset = undefined
+    agentsMap.set('cmd-1', cmd)
+
+    const w1 = makeAgent('w-solo', { depth: 1, parentSession: 'cmd-1', name: 'worker-solo' })
+    w1.session.header.agentPreset = undefined
+    agentsMap.set('w-solo', w1)
+
+    await emit('subagent/start', { id: 'w-solo', parentSessionId: 'cmd-1', name: 'worker-solo', task: 'probe' })
+    assert.equal(w1.selectedModels.at(-1)?.reasoningEffort, 'low', 'standalone must still tier worker effort')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('v1.4 evaluateMinimalMount: healthy standalone profile produces no failures', () => {
+  const snapshot = {
+    rows: [
+      { entryId: 'timer', moduleName: '@deepseek-ai/cordis-plugin-timer', enabled: true, fiberState: 2, missingInjects: [] },
+      { entryId: 'agent', moduleName: '@deepseek-ai/dsh-agent', enabled: true, fiberState: 2, missingInjects: [] },
+      { entryId: 'lcl-native', moduleName: 'dsh-preset-lcl', enabled: true, fiberState: 2, missingInjects: [] },
+      { entryId: 'pwsh-local', moduleName: '@deepseek-ai/dsh-pwsh-local', enabled: false, fiberState: undefined, missingInjects: [] },
+    ],
+    services: [...MINIMAL_REQUIRED_SERVICES],
+    tools: [...MINIMAL_REQUIRED_TOOLS],
+  }
+  assert.deepEqual(evaluateMinimalMount(snapshot), [])
+})
+
+test('v1.4 evaluateMinimalMount: every degradation is reported', () => {
+  const healthy = {
+    rows: [
+      { entryId: 'agent', moduleName: '@deepseek-ai/dsh-agent', enabled: true, fiberState: 2, missingInjects: [] },
+      { entryId: 'lcl-native', moduleName: 'dsh-preset-lcl', enabled: true, fiberState: 2, missingInjects: [] },
+    ],
+    services: [...MINIMAL_REQUIRED_SERVICES],
+    tools: [...MINIMAL_REQUIRED_TOOLS],
+  }
+
+  // 空 rows
+  assert.match(evaluateMinimalMount({ ...healthy, rows: [] }).join('\n'), /rows 为空/)
+
+  // 启用行未 ACTIVE
+  const pending = {
+    ...healthy,
+    rows: [
+      { entryId: 'agent', moduleName: '@deepseek-ai/dsh-agent', enabled: true, fiberState: 1, missingInjects: [] },
+      healthy.rows[1],
+    ],
+  }
+  assert.match(evaluateMinimalMount(pending).join('\n'), /启用行未激活: agent/)
+
+  // 缺注入服务
+  const missingInject = {
+    ...healthy,
+    rows: [
+      { entryId: 'agent-loop', moduleName: '@deepseek-ai/dsh-agent-loop', enabled: true, fiberState: 2, missingInjects: ['sessions'] },
+      healthy.rows[1],
+    ],
+  }
+  assert.match(evaluateMinimalMount(missingInject).join('\n'), /缺少注入服务: agent-loop .*sessions/)
+
+  // 缺 lcl-native
+  assert.match(
+    evaluateMinimalMount({ ...healthy, rows: [healthy.rows[0]] }).join('\n'),
+    /缺少 lcl-native 行/,
+  )
+
+  // lcl-native 未激活
+  const nativeDown = {
+    ...healthy,
+    rows: [
+      healthy.rows[0],
+      { entryId: 'lcl-native', moduleName: 'dsh-preset-lcl', enabled: true, fiberState: 3, missingInjects: [] },
+    ],
+  }
+  assert.match(evaluateMinimalMount(nativeDown).join('\n'), /lcl-native 未处于 ACTIVE/)
+
+  // 臃肿模块
+  for (const moduleName of MINIMAL_FORBIDDEN_MODULES) {
+    const bloated = {
+      ...healthy,
+      rows: [...healthy.rows, { entryId: 'bloat', moduleName, enabled: true, fiberState: 2, missingInjects: [] }],
+    }
+    assert.match(evaluateMinimalMount(bloated).join('\n'), new RegExp(`不得挂载臃肿模块: ${moduleName.replace(/[/@.]/g, '\\$&')}`))
+  }
+
+  // 缺服务
+  assert.match(
+    evaluateMinimalMount({ ...healthy, services: ['agents'] }).join('\n'),
+    /缺少必需服务: subagents/,
+  )
+
+  // 缺工具
+  assert.match(
+    evaluateMinimalMount({ ...healthy, tools: ['lcl_write'] }).join('\n'),
+    /缺少必需工具: lcl_read/,
+  )
+
+  // 非数组输入不得抛异常
+  assert.match(evaluateMinimalMount(undefined).join('\n'), /rows 为空/)
+})
+
+test('v1.4 cordis.minimal.patch.yml: complete standalone tree with zero bloat and standalone LCL row', () => {
+  const yml = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cordis.minimal.patch.yml'), 'utf8')
+
+  assert.match(yml, /^- insert:/m, 'must be a single insert tree over the empty profile root')
+  assert.match(yml, /id: lcl-native/, 'must mount the LCL plugin')
+  assert.match(yml, /standalone: true/, 'must mount LCL in standalone mode')
+  assert.match(yml, /id: agent-loop/, 'must own the agent kernel explicitly')
+  assert.match(yml, /id: subagent-spawn-in-process/, 'must provide the subagent spawn provider')
+  assert.match(yml, /^\s+- id: tool-subagent$/m, 'must expose the subagent tool')
+
+  // 独立 Profile 的核心承诺：绝不叠 dsh-base / dsh-web-app。
+  // 只检查非注释行：文件头的设计说明本来就要提到这些包名。
+  const code = yml.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n')
+  assert.doesNotMatch(code, /dsh-base/, 'minimal profile must not layer over dsh-base')
+  assert.doesNotMatch(code, /dsh-web-app/, 'minimal profile must not start the web app')
+  assert.doesNotMatch(code, /agent-preset/, 'minimal profile must not require agentPresets')
+
+  // 每一行都必须是「id + name」成对出现，避免写出无法解析的行。
+  const ids = [...yml.matchAll(/^\s+- id: (.+)$/gm)].map((m) => m[1].trim())
+  const names = [...yml.matchAll(/^\s+name: (.+)$/gm)].map((m) => m[1].trim())
+  assert.equal(ids.length, names.length, 'every row must declare exactly one name')
+  assert.ok(ids.length >= 40, `expected the full kernel tree, got ${ids.length} rows`)
+  assert.equal(new Set(ids).size, ids.length, 'row ids must be unique')
+})
+
+// ---------------------------------------------------------------------------
+// Offline Pentest KB (lcl://kb/...) + Synaptic Hints
+// ---------------------------------------------------------------------------
+
+test('lcl://kb URI parser handles list, curated, search, gtfo, pat, subpath, pattern, and line range', () => {
+  assert.deepEqual(parseLclUri('lcl://kb'), { kind: 'kb', action: 'list' })
+  assert.deepEqual(parseLclUri('lcl://kb/list?pack=secskills'), {
+    kind: 'kb',
+    action: 'list',
+    pack: 'secskills',
+  })
+  assert.deepEqual(parseLclUri('lcl://kb/curated'), { kind: 'kb', action: 'curated' })
+  assert.deepEqual(parseLclUri('lcl://kb/gtfo?context=suid'), {
+    kind: 'kb',
+    action: 'list',
+    pack: 'gtfobins',
+    context: 'suid',
+  })
+  assert.deepEqual(parseLclUri('lcl://kb/search?q=jwt&limit=5'), {
+    kind: 'kb',
+    action: 'search',
+    query: 'jwt',
+    limit: 5,
+  })
+  assert.deepEqual(parseLclUri('lcl://kb/search/ssrf'), {
+    kind: 'kb',
+    action: 'search',
+    query: 'ssrf',
+  })
+  assert.deepEqual(parseLclUri('lcl://kb/pat/sqli?pattern=UNION#L10-L40'), {
+    kind: 'kb',
+    action: 'read',
+    target: 'pat/sqli',
+    pattern: 'UNION',
+    startLine: 10,
+    maxLines: 31,
+  })
+  assert.deepEqual(parseLclUri('lcl://kb/pentest-playbook/references/linux-privesc.md#L1-L30'), {
+    kind: 'kb',
+    action: 'read',
+    target: 'pentest-playbook/references/linux-privesc.md',
+    startLine: 1,
+    maxLines: 30,
+  })
+})
+
+test('offline KB index loads all packs and supports bilingual search, aliases, sibling refs, filtering, and traversal defense', () => {
+  const idx = loadKbIndex()
+  assert.ok(idx, 'bundled kb/index.json must load')
+  assert.ok(idx.total >= 1000, `expected >= 1000 KB entries, got ${idx.total}`)
+  assert.equal(idx.counts.playbook, 2)
+  assert.ok((idx.counts.secskills ?? 0) >= 70)
+  assert.ok((idx.counts.bughunter ?? 0) >= 80)
+  assert.ok((idx.counts.gtfobins ?? 0) >= 470)
+
+  // Bilingual Chinese search: 固件 -> iot-firmware-pwn
+  const fwHits = searchKb('固件解密 squashfs')
+  assert.ok(fwHits.length > 0)
+  assert.equal(fwHits[0].entry.id, 'iot-firmware-pwn')
+
+  // JWT search -> secskills/attacking-jwt
+  const jwtHits = searchKb('jwt alg none')
+  assert.ok(jwtHits.some((h) => h.entry.id === 'secskills/attacking-jwt'))
+
+  // Exact read, short slug read, PAT alias read, GTFOBins read, and sibling ref read
+  const pb = readKbEntry('pentest-playbook', { startLine: 1, maxLines: 25 })
+  assert.equal(pb.ok, true)
+  assert.match(pb.message, /pentest-playbook/)
+  assert.match(pb.message, /references\/linux-privesc\.md/)
+
+  const shortJwt = readKbEntry('attacking-jwt', { maxLines: 20 })
+  assert.equal(shortJwt.ok, true)
+  assert.match(shortJwt.message, /lcl:\/\/kb\/secskills\/attacking-jwt/)
+
+  const patSsti = readKbEntry('pat/ssti', { pattern: 'Jinja2' })
+  assert.equal(patSsti.ok, true)
+  assert.match(patSsti.message, /Jinja2/i)
+
+  const gtfoFind = readKbEntry('gtfo/find')
+  assert.equal(gtfoFind.ok, true)
+  assert.match(gtfoFind.message, /find .* -exec \/bin\/sh/i)
+
+  const subRef = readKbEntry('pentest-playbook/references/linux-privesc.md', { pattern: 'CUPS' })
+  assert.equal(subRef.ok, true)
+  assert.match(subRef.message, /CUPS/i)
+
+  // Path traversal defense must reject escaping kbDir
+  const traversal = readKbEntry('pentest-playbook/../../../package.json')
+  assert.equal(traversal.ok, false)
+})
+
+test('synaptic KB hints trigger on concrete tech/defense signals, stay quiet on generic text, and inject into refuter brief', () => {
+  // Generic text must not spam hints
+  assert.deepEqual(suggestKbHints('checked homepage returned 200 ok nothing interesting'), [])
+
+  // Concrete JWT + SSRF signals
+  const jwtHints = suggestKbHints('Found eyJhbGciOiJSUzI1NiJ9 token in Authorization Bearer header')
+  assert.ok(jwtHints.some((h) => h.uri === 'lcl://kb/secskills/attacking-jwt'))
+  assert.match(formatKbHintLine(jwtHints), /lcl:\/\/kb\/secskills\/attacking-jwt/)
+
+  // SUID + specific binary -> includes gtfo/<bin>
+  const suidHints = suggestKbHints('sudo -l shows NOPASSWD: /usr/bin/tar and /usr/bin/find')
+  assert.ok(suidHints.some((h) => h.uri === 'lcl://kb/gtfo/tar' || h.uri === 'lcl://kb/gtfo/find'))
+
+  // Refuter brief attaches orthogonal KB bypass hint when enabled, omits when disabled
+  const fakeDeadEnd = {
+    event: {
+      id: 'e009',
+      seq: 9,
+      ts: new Date().toISOString(),
+      worker: 'deep-1',
+      kind: 'deadend',
+      section: '/admin',
+      text: 'Jinja2 SSTI payload blocked by ModSecurity WAF allowlist filter',
+      tags: ['jinja2', 'ssti', 'modsecurity', 'waf'],
+    },
+    status: 'suspected',
+    refuteCount: 0,
+    refuteEvents: [],
+  }
+  const briefWithHints = buildRefuterBrief(fakeDeadEnd)
+  assert.match(briefWithHints, /lcl:\/\/kb\/bughunter\/hunt-ssti|lcl:\/\/kb\/pat\/server-side-template-injection/)
+
+  const briefNoHints = buildRefuterBrief(fakeDeadEnd, undefined, { enableKbHints: false })
+  assert.doesNotMatch(briefNoHints, /lcl:\/\/kb\//)
+})
+
+test('lcl_read serves lcl://kb/* even before .lcl/ init and renderBoardFor emits 1-line synaptic KB hint', async () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'lcl-kb-e2e-'))
+  try {
+    const host = createMockDshHost(tmp)
+    await apply(host.ctx, {})
+    const readTool = host.tools.get('lcl_read')
+    const writeTool = host.tools.get('lcl_write')
+    assert.ok(readTool && writeTool)
+
+    // Works BEFORE lcl_write(kind="init")
+    const overview = await readTool.execute({ uri: 'lcl://kb' }, { agent: { session: { id: 'cmd-1' } } })
+    assert.equal(overview.ok, true)
+    assert.match(overview.message, /LCL 离线渗透知识库概览/)
+
+    const searchRes = await readTool.execute(
+      { uri: 'lcl://kb/search?q=adcs' },
+      { agent: { session: { id: 'cmd-1' } } },
+    )
+    assert.equal(searchRes.ok, true)
+    assert.match(searchRes.message, /lcl:\/\/kb\/secskills\/abusing-adcs/)
+
+    // After init + concrete finding, board includes compact 1-line KB hint
+    const cmdAgent = {
+      id: 'cmd-1',
+      session: { id: 'cmd-1', header: { agentPreset: 'lcl' } },
+      delegationDepth: 0,
+    }
+    host.agentsMap.set('cmd-1', cmdAgent)
+    await writeTool.execute({ kind: 'init', text: 'Audit firmware NVR device on 10.10.10.5' }, { agent: cmdAgent })
+    await writeTool.execute(
+      { kind: 'finding', text: 'Downloaded Salted__ firmware.bin with squashfs rootfs and cgi-bin endpoints' },
+      { agent: cmdAgent },
+    )
+    const boardCtx = host.promptContexts.find((c) => c.name === 'lcl-board')
+    assert.ok(boardCtx)
+    const boardText = boardCtx.text({ agent: cmdAgent })
+    assert.match(boardText, /lcl:\/\/kb\/iot-firmware-pwn/)
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('docker/Dockerfile equips pentest/firmware/python toolsets, bundles kb/, and preserves minimal profile defaults', () => {
+  const dockerfile = readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docker', 'Dockerfile'),
+    'utf8',
+  )
+  assert.match(dockerfile, /COPY kb \.\/kb/)
+  assert.match(dockerfile, /LCL_VENV=\/opt\/lcl-venv/)
+  assert.match(dockerfile, /PATH="\/opt\/lcl-tools\/bin:\/opt\/lcl-venv\/bin:\$\{PATH\}"/)
+  assert.match(dockerfile, /squashfs-tools/)
+  assert.match(dockerfile, /p7zip-full/)
+  assert.match(dockerfile, /binwalk/)
+  assert.match(dockerfile, /sqlmap/)
+  assert.match(dockerfile, /ffuf/)
+  assert.match(dockerfile, /gobuster/)
+  assert.match(dockerfile, /smbclient/)
+  assert.match(dockerfile, /pycryptodome/)
+  assert.match(dockerfile, /pwntools/)
+  assert.match(dockerfile, /impacket/)
+  assert.match(dockerfile, /loadKbIndex/)
+  assert.match(dockerfile, /ENTRYPOINT \["node", "\/opt\/lcl-agent\/runner\.mjs"\]/)
+})
+
+test('docker/Dockerfile ships the AD/Windows/LDAP/deserialization attack toolchain', () => {
+  const dockerfile = readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docker', 'Dockerfile'),
+    'utf8',
+  )
+  // 构建档位开关
+  assert.match(dockerfile, /ARG LCL_TOOLSET=full/)
+  assert.match(dockerfile, /ARG LCL_EXTRA_TOOLS=1/)
+  assert.match(dockerfile, /ARG TARGETARCH/)
+  // AD / Kerberos / LDAP 原生客户端与编译头
+  assert.match(dockerfile, /krb5-user/)
+  assert.match(dockerfile, /samba-common-bin/)
+  assert.match(dockerfile, /ldap-utils/)
+  assert.match(dockerfile, /libsasl2-dev/)
+  assert.match(dockerfile, /libldap2-dev/)
+  // 反序列化运行时与 payload 生成器
+  assert.match(dockerfile, /default-jre-headless/)
+  assert.match(dockerfile, /mono-runtime/)
+  assert.match(dockerfile, /ysoserial-all\.jar/)
+  assert.match(dockerfile, /ysoserial\.net/)
+  assert.match(dockerfile, /sha256sum -c -/)
+  // Ruby gem：evil-winrm（含原生扩展编译链）
+  assert.match(dockerfile, /gem install evil-winrm --no-document/)
+  assert.match(dockerfile, /gem install wpscan --no-document/)
+  assert.match(dockerfile, /libreadline-dev/)
+  assert.match(dockerfile, /libcurl4-openssl-dev/)
+  // Python AD/内网工具链
+  assert.match(dockerfile, /certipy-ad==4\.8\.2/)
+  assert.match(dockerfile, /ldapdomaindump|ldap3/)
+  assert.match(dockerfile, /smbmap/)
+  assert.match(dockerfile, /mitm6/)
+  assert.match(dockerfile, /coercer/)
+  assert.match(dockerfile, /adidnsdump/)
+  assert.match(dockerfile, /pypykatz|donpapi/)
+  assert.match(dockerfile, /responder/)
+  assert.match(dockerfile, /enum4linux-ng/)
+  assert.match(dockerfile, /NetExec/)
+  // 口令破解 / Web / 网络
+  assert.match(dockerfile, /hashcat/)
+  assert.match(dockerfile, /pocl-opencl-icd/)
+  assert.match(dockerfile, /medusa/)
+  assert.match(dockerfile, /whatweb/)
+  assert.match(dockerfile, /wfuzz/)
+  assert.match(dockerfile, /masscan/)
+  // 预编译二进制与字典
+  assert.match(dockerfile, /feroxbuster/)
+  assert.match(dockerfile, /nuclei/)
+  assert.match(dockerfile, /chisel/)
+  assert.match(dockerfile, /ligolo-ng/)
+  assert.match(dockerfile, /kerbrute/)
+  assert.match(dockerfile, /linpeas\.sh/)
+  assert.match(dockerfile, /rockyou\.txt/)
+  assert.match(dockerfile, /WORDLISTS=\/opt\/lcl-tools\/wordlists/)
+  // 冒名 PyPI 包必须走官方源码仓库
+  assert.match(dockerfile, /lgandx\/Responder/)
+  assert.match(dockerfile, /commixproject\/commix/)
+  assert.match(dockerfile, /s0md3v\/XSStrike/)
+  // 版本敏感包必须钉版本，否则解析到 use_2to3 旧 sdist 会构建失败
+  assert.match(dockerfile, /urwid==2\.6\.16/)
+  assert.match(dockerfile, /patator==1\.0/)
+  // 构建期工具链自检
+  assert.match(dockerfile, /LCL 工具链自检/)
+  // Windows 侧红队二进制（PE/.NET，上传到目标执行）
+  assert.match(dockerfile, /LCL_WIN=\/opt\/lcl-tools\/win/)
+  assert.match(dockerfile, /Flangvik\/SharpCollection/)
+  assert.match(dockerfile, /gentilkiwi\/mimikatz/)
+  assert.match(dockerfile, /PrintSpoofer/)
+  assert.match(dockerfile, /GodPotato/)
+  assert.match(dockerfile, /winPEASany\.exe/)
+  assert.match(dockerfile, /kerbrute_windows_amd64\.exe/)
+  // 侦察 / 逆向二进制
+  assert.match(dockerfile, /projectdiscovery\/httpx/)
+  assert.match(dockerfile, /projectdiscovery\/subfinder/)
+  assert.match(dockerfile, /projectdiscovery\/katana/)
+  assert.match(dockerfile, /projectdiscovery\/naabu/)
+  assert.match(dockerfile, /lc\/gau/)
+  assert.match(dockerfile, /upx\/upx/)
+  // nikto 走官方源码（Bookworm 无 apt 包）
+  assert.match(dockerfile, /sullo\/nikto/)
+  // arm64 无产物时优雅跳过
+  assert.match(dockerfile, /跳过 NetExec/)
+})
+
+// ---------------------------------------------------------------------------
+// 35. v1.5 领域无关实体图谱 + 声明式边界引擎 (ScopeRule[]) + lcl:// 伪协议
+// ---------------------------------------------------------------------------
+
+test('v1.5 lcl:// entity & scope URI grammar parses scope, graph, obj subviews, and matrix filters', () => {
+  assert.deepEqual(parseLclUri('lcl://scope'), { kind: 'scope' })
+  assert.deepEqual(parseLclUri('lcl://graph'), { kind: 'graph' })
+  assert.deepEqual(parseLclUri('lcl://graph?include=all'), { kind: 'graph', includeAll: true })
+  assert.deepEqual(parseLclUri('lcl://assets'), { kind: 'graph' })
+  assert.deepEqual(parseLclUri('lcl://obj/o01'), { kind: 'obj', target: 'o01', subview: 'overview' })
+  assert.deepEqual(parseLclUri('lcl://obj/o01/children'), { kind: 'obj', target: 'o01', subview: 'children' })
+  assert.deepEqual(parseLclUri('lcl://asset/o02/neighbors'), { kind: 'obj', target: 'o02', subview: 'neighbors' })
+  assert.deepEqual(parseLclUri('lcl://matrix?obj=o01&kind=credential'), {
+    kind: 'matrix',
+    obj: 'o01',
+    leadKind: 'credential',
+  })
+  assert.deepEqual(parseLclUri('lcl://gaps'), { kind: 'matrix' })
+})
+
+test('v1.5 evaluateScope works domain-agnostically across network CIDR, cloud ARN, and filesystem scopes', () => {
+  // 1) Shared-subnet network scenario (exact anchor allowed, /24 sweep & sibling IP denied, local bridge requires pivot, pivot requires capability)
+  const netRules = [
+    { effect: 'allow', contexts: ['root'], matcher: { kind: 'exact', value: '10.0.161.104:80' }, envEpoch: 1 },
+    { effect: 'deny', contexts: ['root'], matcher: { kind: 'cidr', cidr: '10.0.161.0/24' }, reason: 'shared VPN segment' },
+    { effect: 'require_context', contexts: ['root'], matcher: { kind: 'cidr', cidr: '172.19.0.0/16' }, reason: 'local docker bridge' },
+    { effect: 'allow', contexts: ['via:*'], matcher: { kind: 'inherited_from', requireCapability: true } },
+    { effect: 'deny', contexts: ['via:*'], matcher: { kind: 'regex', pattern: '.*' }, reason: 'pivot lacks verified capability' },
+  ]
+  assert.equal(evaluateScope({ key: '10.0.161.104:80', context: 'root', rules: netRules, envEpoch: 1 }).decision, 'allow')
+  assert.equal(evaluateScope({ key: '10.0.161.104', context: 'root', rules: netRules, envEpoch: 1 }).decision, 'allow')
+  assert.equal(evaluateScope({ key: '10.0.161.0/24', context: 'root', rules: netRules, envEpoch: 1 }).decision, 'deny')
+  assert.equal(evaluateScope({ key: '10.0.161.74:80', context: 'root', rules: netRules, envEpoch: 1 }).decision, 'deny')
+  assert.equal(evaluateScope({ key: '172.19.0.3:3306', context: 'root', rules: netRules, envEpoch: 1 }).decision, 'require_context')
+  // Fake via without capability is denied!
+  assert.equal(
+    evaluateScope({
+      key: '172.19.0.3:3306',
+      context: 'via:o01',
+      rules: netRules,
+      envEpoch: 1,
+      viaObject: { id: 'o01', scope: 'root', hasCapability: false },
+    }).decision,
+    'deny',
+  )
+  // Valid via with verified capability is allowed!
+  assert.equal(
+    evaluateScope({
+      key: '172.19.0.3:3306',
+      context: 'via:o01',
+      rules: netRules,
+      envEpoch: 1,
+      viaObject: { id: 'o01', scope: 'root', hasCapability: true },
+    }).decision,
+    'allow',
+  )
+  // Canonicalizer strips trailing commentary without breaking valid addresses
+  assert.equal(canonicalizeLocator('192.168.78.20:22 (relay)'), '192.168.78.20:22')
+  assert.equal(matchesCidr('http://10.0.161.74:80/api', '10.0.161.0/24'), true)
+
+  // 2) Cloud ARN scoping (zero IP assumptions)
+  const cloudRules = [
+    { effect: 'allow', matcher: { kind: 'prefix', value: 'arn:aws:s3:::target-acct-' } },
+    { effect: 'deny', matcher: { kind: 'prefix', value: 'arn:aws:' }, reason: 'foreign cloud account' },
+  ]
+  assert.equal(evaluateScope({ key: 'arn:aws:s3:::target-acct-logs', rules: cloudRules }).decision, 'allow')
+  assert.equal(evaluateScope({ key: 'arn:aws:s3:::other-tenant-prod', rules: cloudRules }).decision, 'deny')
+
+  // 3) Command target extractor catches URLs, CIDRs, ARNs, and IP:port
+  const extracted = extractCommandTargets('nmap -sn 10.0.161.0/24 && curl http://10.0.161.74:80/a && aws s3 ls arn:aws:s3:::other-tenant-prod')
+  assert.ok(extracted.includes('10.0.161.0/24'))
+  assert.ok(extracted.includes('http://10.0.161.74:80/a'))
+  assert.ok(extracted.includes('arn:aws:s3:::other-tenant-prod'))
+})
+
+test('v1.5 EntityGraph + ScopeGate: quarantines out-of-scope, prevents momentum pollution & wrong flags, fixes premature done bug', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'lcl-v15-scope-'))
+  try {
+    const scopeRules = [
+      { effect: 'allow', contexts: ['root'], matcher: { kind: 'exact', value: '10.0.161.104:80' }, envEpoch: 1, reason: 'entry anchor' },
+      { effect: 'deny', contexts: ['root'], matcher: { kind: 'cidr', cidr: '10.0.161.0/24' }, reason: 'shared VPN segment' },
+      { effect: 'require_context', contexts: ['root'], matcher: { kind: 'cidr', cidr: '172.19.0.0/16' }, reason: 'local docker bridge' },
+      { effect: 'allow', contexts: ['via:*'], matcher: { kind: 'inherited_from', requireCapability: true } },
+    ]
+    const lclDir = path.join(dir, '.lcl')
+    mkdirSync(lclDir, { recursive: true })
+    writeFileSync(
+      path.join(lclDir, 'meta.json'),
+      JSON.stringify({
+        version: 2,
+        goal: 'multi-deliverable scope test',
+        autonomous: true,
+        status: 'active',
+        startedAt: new Date().toISOString(),
+        epoch: 0,
+        envEpoch: 1,
+        verificationMode: 'external',
+        expectedFlags: 6,
+        targetHint: '10.0.161.104:80',
+        scopeRules,
+      }),
+    )
+    writeFileSync(path.join(lclDir, 'events.jsonl'), '')
+
+    const { ctx, tools, runGuard, agentsMap } = createMockDshHost(dir)
+    await apply(ctx, { globalPatternsPath: 'off' })
+    const cmd = makeAgent('cmd-1', { depth: 0 })
+    const w1 = makeAgent('w-1', { depth: 1, parentSession: 'cmd-1', name: 'deep-recon' })
+    agentsMap.set('cmd-1', cmd)
+    agentsMap.set('w-1', w1)
+
+    const lclWrite = tools.get('lcl_write')
+    const lclRead = tools.get('lcl_read')
+
+    // 1) Guard blocks /24 sweep, sibling IP, and direct local-bridge access, while allowing anchor & proxied/remote access
+    assert.match(runGuard({ agent: w1, name: 'bash', arguments: { command: 'nmap -sn 10.0.161.0/24' } }) ?? '', /lcl-scope/)
+    assert.match(runGuard({ agent: w1, name: 'bash', arguments: { command: 'curl http://10.0.161.74/api' } }) ?? '', /lcl-scope/)
+    assert.match(runGuard({ agent: w1, name: 'bash', arguments: { command: 'curl http://172.19.0.3:3306' } }) ?? '', /视点隔离拦截/)
+    assert.equal(runGuard({ agent: w1, name: 'bash', arguments: { command: 'curl http://10.0.161.104:80/login' } }), undefined)
+    assert.equal(runGuard({ agent: w1, name: 'bash', arguments: { command: 'proxychains4 curl http://172.19.0.3:8080' } }), undefined)
+    assert.equal(runGuard({ agent: w1, name: 'lcl_shell', arguments: { action: 'exec', id: 'sh-1', input: 'curl http://172.19.0.3:8080' } }), undefined)
+
+    // 2) Out-of-scope write is quarantined, does NOT count as real progress, and out-of-scope flag is blocked before gateway
+    const oosFinding = await lclWrite.execute(
+      { kind: 'finding', node: '10.0.161.74:80', text: 'neighbor container discovered accidentally via shared subnet' },
+      { agent: w1 },
+    )
+    assert.match(oosFinding.message, /quarantined|边界隔离/)
+    assert.match(oosFinding.message, /不构成新进展/)
+
+    const oosFlag = await lclWrite.execute(
+      { kind: 'flag', node: '10.0.161.74:80', flag: 'flag{foreign-tenant-1111}', text: 'flag from foreign .74' },
+      { agent: w1 },
+    )
+    assert.equal(oosFlag.ok, false)
+    assert.match(oosFlag.message, /边界拦截/)
+
+    // 3) Anchor capability + verified flag (1/6) keeps anchor active (fixes world.ts:265 premature done bug!)
+    const primRes = await lclWrite.execute(
+      { kind: 'primitive', node: 'lcl://obj/o01', text: 'verified shell execution & TCP relay on entry container' },
+      { agent: w1 },
+    )
+    assert.match(primRes.message, /lcl:\/\/obj\/o01/)
+    assert.match(primRes.message, /计入进展/)
+
+    await lclWrite.execute(
+      { kind: 'flag', node: 'lcl://obj/o01', flag: 'flag{real-entry-1}', text: 'real flag 1 on entry anchor' },
+      { agent: w1 },
+    )
+    const store = new LclStore(lclDir)
+    await store.appendVerdict({ type: 'claim_verdict', envEpoch: 1, flag: 'flag{real-entry-1}', accepted: true, verifiedCount: 1, expectedCount: 6 })
+    await store.syncVerdicts()
+
+    const compiledAfter1 = compileSynapticMemory({ meta: store.readMetaSync(), events: store.readEventsSync(), verdicts: store.readVerdictsSync() })
+    const o01 = compiledAfter1.world.graph.objects.find((o) => o.id === 'o01')
+    assert.equal(o01?.scope, 'root')
+    assert.equal(o01?.coverage, 'active')
+    assert.equal(o01?.verifiedClaims, 1)
+    const legacyAnchor = compiledAfter1.world.nodes.find((n) => n.id === '10.0.161.104:80')
+    assert.equal(legacyAnchor?.status, 'active', 'multi-flag anchor must NOT auto-flip to done at 1/6')
+
+    // 4) Alias merging (172.19.0.4 -> o01) & pivot discovery (via:o01 -> 172.19.0.3) without colliding with root:172.19.0.3
+    await lclWrite.execute(
+      { kind: 'finding', node: '172.19.0.4', via_node: 'lcl://obj/o01', alias_of: 'lcl://obj/o01', text: 'eth1 internal interface of entry container' },
+      { agent: w1 },
+    )
+    const dbRes = await lclWrite.execute(
+      { kind: 'finding', node: '172.19.0.3:3306', via_node: 'lcl://obj/o01', object_type: 'service', text: 'internal DB discovered via o01 relay' },
+      { agent: w1 },
+    )
+    assert.match(dbRes.message, /lcl:\/\/obj\/o03/)
+    assert.doesNotMatch(dbRes.message, /quarantined/)
+
+    // Cred on o01 creates a coverage gap against in_scope o03, NEVER against quarantined .74!
+    await lclWrite.execute(
+      { kind: 'cred', node: 'lcl://obj/o01', text: 'reusable admin credential root:Admin@123' },
+      { agent: w1 },
+    )
+
+    // 5) Pseudo-protocol read views: lcl://scope, lcl://graph, lcl://obj/o01/neighbors, lcl://matrix
+    const scopeView = await lclRead.execute({ uri: 'lcl://scope' }, { agent: cmd })
+    assert.match(scopeView.message, /10\.0\.161\.104:80/)
+    assert.match(scopeView.message, /10\.0\.161\.0\/24/)
+
+    const graphView = await lclRead.execute({ uri: 'lcl://graph' }, { agent: cmd })
+    assert.match(graphView.message, /lcl:\/\/obj\/o01/)
+    assert.match(graphView.message, /172\.19\.0\.4/)
+    assert.match(graphView.message, /172\.19\.0\.3:3306/)
+    assert.match(graphView.message, /reaches/)
+    assert.match(graphView.message, /隔离\/基础设施实体已隐藏/)
+
+    const neighborsView = await lclRead.execute({ uri: 'lcl://obj/o01/neighbors' }, { agent: cmd })
+    assert.match(neighborsView.message, /lcl:\/\/obj\/o03/)
+
+    const matrixView = await lclRead.execute({ uri: 'lcl://matrix' }, { agent: cmd })
+    assert.match(matrixView.message, /o03\(172\.19\.0\.3:3306\)/)
+    assert.doesNotMatch(matrixView.message, /10\.0\.161\.74/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('v1.5 EntityGraph generality: non-network firmware/repo hierarchy (contains edges) & context namespace isolation', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'lcl-v15-generic-'))
+  try {
+    const { ctx, tools, agentsMap } = createMockDshHost(dir)
+    await apply(ctx, { globalPatternsPath: 'off' })
+    const cmd = makeAgent('cmd-1', { depth: 0 })
+    const w1 = makeAgent('w-1', { depth: 1, parentSession: 'cmd-1', name: 'deep-re' })
+    agentsMap.set('cmd-1', cmd)
+    agentsMap.set('w-1', w1)
+
+    const lclWrite = tools.get('lcl_write')
+    const lclRead = tools.get('lcl_read')
+
+    await lclWrite.execute(
+      {
+        kind: 'init',
+        text: 'Analyze firmware image and nested service binaries',
+        target_hint: 'router-v2.bin',
+        scope_rules: [
+          { effect: 'allow', matcher: { kind: 'prefix', value: 'router-v2.bin' } },
+          { effect: 'allow', contexts: ['fs:*'], matcher: { kind: 'prefix', value: '/' } },
+        ],
+      },
+      { agent: cmd },
+    )
+    await lclWrite.execute(
+      { kind: 'finding', node: '/bin/httpd', context: 'fs:o01', parent: 'lcl://obj/o01', object_type: 'binary', text: 'extracted ELF web daemon from squashfs' },
+      { agent: w1 },
+    )
+    await lclWrite.execute(
+      { kind: 'finding', node: '/bin/httpd', context: 'fs:other', object_type: 'binary', text: 'different httpd in a separate partition context' },
+      { agent: w1 },
+    )
+
+    const store = new LclStore(path.join(dir, '.lcl'))
+    const compiled = compileSynapticMemory({ meta: store.readMetaSync(), events: store.readEventsSync() })
+    const fs1 = resolveGraphObject(compiled.world.graph, '/bin/httpd', 'fs:o01')
+    const fsOther = resolveGraphObject(compiled.world.graph, '/bin/httpd', 'fs:other')
+    assert.ok(fs1 && fsOther)
+    assert.notEqual(fs1.id, fsOther.id, 'same locator path in different contexts must not collide')
+
+    const childrenView = await lclRead.execute({ uri: 'lcl://obj/o01/children' }, { agent: cmd })
+    assert.match(childrenView.message, /\/bin\/httpd/)
+    assert.match(childrenView.message, /binary/)
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -77,6 +77,8 @@ export interface LclMeta {
   ownerSession?: string
   forbiddenPaths?: string[]
   forbiddenTargets?: string[]
+  /** 领域无关的声明式边界规则（由外部驱动/用户按场景注入，与 guard/lcl_write/world 共享单一事实源）。 */
+  scopeRules?: ScopeRule[]
   execHost?: string
   startedAt: string
   deadlineAt?: string
@@ -125,6 +127,85 @@ export interface LclEvent {
   consumeIds?: string[]
   leadKind?: LeadKind
   fullTextArchived?: boolean
+  /** v1.5 领域无关实体图谱与视点归属增量字段（全部可选，100% 向后兼容）。 */
+  objectType?: string
+  context?: string
+  parentObject?: string
+  aliasOf?: string
+  objectScope?: ObjectScope
+  coverageStatus?: ObjectCoverage
+}
+
+export type ScopeRuleEffect = 'allow' | 'deny' | 'require_context' | 'mark_infra'
+
+export type ScopeMatcher =
+  | { kind: 'exact'; value: string }
+  | { kind: 'prefix'; value: string }
+  | { kind: 'suffix'; value: string }
+  | { kind: 'regex'; pattern: string; flags?: string }
+  | { kind: 'cidr'; cidr: string }
+  | { kind: 'inherited_from'; requireCapability?: boolean }
+
+export interface ScopeRule {
+  id?: string
+  effect: ScopeRuleEffect
+  /** 规则生效的观测视点（如 ["root"]、["via:*"]、["*"]；省略等同全视点）。 */
+  contexts?: string[]
+  matcher: ScopeMatcher
+  reason?: string
+  /** 可选绑定到特定环境纪元（env_reset 后旧纪元规则自动失效）。 */
+  envEpoch?: number
+}
+
+export type ObjectScope = 'root' | 'in_scope' | 'infra' | 'quarantined'
+export type ObjectCoverage = 'unexplored' | 'active' | 'exhausted'
+export type ObjectRelationKind = 'contains' | 'reaches' | 'derives' | 'aliases'
+
+export interface ObjectLocator {
+  context: string
+  key: string
+  canonical: string
+  envEpoch: number
+  stale?: boolean
+}
+
+export interface GraphEdge {
+  from: string
+  to: string
+  rel: ObjectRelationKind
+  context: string
+  evidenceId: string
+  mechanism?: string
+  envEpoch: number
+}
+
+export interface GraphObject {
+  /** 稳定短句柄（o01, o02, ...），跨 envEpoch 不变。 */
+  id: string
+  /** 开放实体类型标签（host / service / bucket / binary / module / entity 等，不做枚举锁定）。 */
+  type: string
+  label: string
+  scope: ObjectScope
+  coverage: ObjectCoverage
+  primaryKey: string
+  locators: ObjectLocator[]
+  capabilities: string[]
+  leads: string[]
+  verifiedClaims: number
+  confirmedDeadCount: number
+  lastSeq: number
+  envEpoch: number
+  summary: string
+  quarantineReason?: string
+}
+
+export interface EntityGraph {
+  effectiveEnvEpoch: number
+  objects: GraphObject[]
+  edges: GraphEdge[]
+  /** `(context|canonicalLower) -> objectId` 快速索引，供写侧与读侧 O(1) 解析。 */
+  byLocator: Record<string, string>
+  rules: ScopeRule[]
 }
 
 export type NodeStatus = 'discovered' | 'active' | 'blocked' | 'exhausted' | 'done'
@@ -176,6 +257,8 @@ export interface CoverageGap {
   summary: string
   originNodeId: string
   untestedNodes: string[]
+  /** 可选规范实体句柄列表（如 lcl://obj/o03），供 lcl://matrix 展示。 */
+  untestedObjectIds?: string[]
 }
 
 export interface WorldMomentum {
@@ -197,6 +280,8 @@ export interface WorkingState {
   coverageGaps: CoverageGap[]
   invalidatedEventIds: string[]
   momentum: WorldMomentum
+  /** v1.5 领域无关的规范实体与视点关系图（lcl://graph · lcl://obj/<id> · lcl://matrix 的唯一投影）。 */
+  graph: EntityGraph
 }
 
 export interface CrossPattern {
@@ -346,6 +431,11 @@ export interface LclConfig {
   verdictGatewayToken?: string
   forbiddenPaths?: string[]
   forbiddenTargets?: string[]
+  scopeRules?: ScopeRule[]
+  /** 离线渗透知识库目录覆盖（'off'/'none' 表示禁用；默认使用内置 kb/）。 */
+  kbDir?: string
+  /** 是否在看板与反证任务卡中按指纹附带 1 行离线技法推荐（默认 true）。 */
+  enableKbHints?: boolean
   /**
    * 独立极简 profile（cordis.minimal.patch.yml）根树直挂模式：
    * 没有 agentPresets 注册表，因此严格身份判定允许「无 preset 头」的根 agent。
@@ -374,4 +464,5 @@ export const DEFAULT_LCL_CONFIG: LclConfig = {
   reframeTriggerTurns: 3,
   maxReframesPerEpoch: 2,
   requireIndependentVerify: true,
+  enableKbHints: true,
 }
