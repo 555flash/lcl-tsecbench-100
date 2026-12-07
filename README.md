@@ -1,4 +1,4 @@
-# LCL (`dsh-preset-lcl`) v0.2
+# LCL (`dsh-preset-lcl`) v1.7.0
 
 > **LCL**（*Link Connect Liquid* / *Lossless Context Layer*）——面向 DeepSeek Harness（DSH）的极简自主任务编排框架。
 > v0.2 的锚点不是「刷靶场」，而是**真实世界自主任务能力**：充分信任模型去探索，绝不信任模型独自宣布胜利。
@@ -37,9 +37,9 @@ node test/mount-check.mjs   # 真实 DSH 挂载（L2）
 ## 极简 4 个原生工具
 
 - `lcl_write`：`init` / `finding` / `cred` / `primitive` / `deadend` / `refute` / `flag` / `claim` / `verify` / `complete` / `blocked` / `env_reset` / `reopen` / `override`
-- `lcl_read`：按 `lcl://...` 伪协议无损读取共享介质（`lcl://scope`、`lcl://graph[?include=all]`、`lcl://obj/<id>[/children|/neighbors]`、`lcl://matrix`、`lcl://world`、`lcl://leads`、`lcl://node/<id>`、`lcl://section/<名>`、`lcl://refute/<eXXX>`、`lcl://raw/<文件>?pattern=<正则>`）以及内置离线渗透知识库（`lcl://kb`、`lcl://kb/search?q=<词>`、`lcl://kb/gtfo/<命令>`、`lcl://kb/pat/<主题>`、`lcl://kb/<id>#L1-L120`）
-- `lcl_shell`：战役级持久共享 PTY Shell 池
-- `lcl_eval`：战役级持久化 Python 3 REPL
+- `lcl_read`：按 `lcl://...` 伪协议无损读取动态视图与离线知识库（支持多态 ID 直达 `lcl://<任意ID>` 如 `lcl://o01` / `lcl://e001` / `lcl://e007.txt`，核心入口 `lcl://graph`、`lcl://scope`、`lcl://matrix`、`lcl://kb/search?q=<词>`，按需环境探测 `lcl://env` 与自解释目录 `lcl://help`；普通文件与 `.lcl/raw/` 亦可用原生 `read`/`grep`/`bash` 直接读取）
+- `lcl_shell`：战役级持久共享终端池（底层由原生 `tmux` 驱动，看板暴露真实 `tmuxSession` 供 `bash` 无缝接管）
+- `lcl_eval`：战役级持久化 Python 3 REPL（OS fd 1 隔离防 C 扩展污染，兼容 `r2pipe`/`pwntools`/`z3`）
 
 ## 领域无关实体图谱与声明式边界（`lcl://scope` · `lcl://graph` · `lcl://obj` · `lcl://matrix`）
 
