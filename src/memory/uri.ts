@@ -3,6 +3,8 @@
  *
  * 把繁琐的多参数工具调用压缩为单一可读语义句柄，同时允许看板/工具回显直接输出
  * 可复制执行的 URI：
+ *   - lcl://help | lcl://index
+ *   - lcl://env[/re|web|ad|firmware|crypto|python|assets][?q=<kw>&refresh=1] | lcl://tools
  *   - lcl://world
  *   - lcl://scope
  *   - lcl://graph[?include=all] | lcl://assets
@@ -23,6 +25,8 @@
  */
 
 export type ParsedLclUri =
+  | { kind: 'help' }
+  | { kind: 'env'; category?: string; query?: string; refresh?: boolean }
   | { kind: 'world' }
   | { kind: 'scope' }
   | { kind: 'graph'; includeAll?: boolean }
@@ -89,6 +93,22 @@ export function parseLclUri(input: string): ParsedLclUri | null {
   const params = new URLSearchParams(queryStr)
 
   switch (host) {
+    case 'help':
+    case 'index':
+      return { kind: 'help' }
+    case 'env':
+    case 'tools':
+    case 'tool':
+    case 'runtime': {
+      const q = (params.get('q') ?? params.get('query'))?.trim() || undefined
+      const refresh = ['1', 'true', 'yes'].includes((params.get('refresh') ?? '').trim().toLowerCase())
+      return {
+        kind: 'env',
+        ...(rest ? { category: rest } : {}),
+        ...(q ? { query: q } : {}),
+        ...(refresh ? { refresh: true } : {}),
+      }
+    }
     case 'world':
       return { kind: 'world' }
     case 'scope':

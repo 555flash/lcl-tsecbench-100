@@ -18,9 +18,14 @@ const MAX_EVAL_TIMEOUT_MS = 300_000
 const MAX_INLINE_OUTPUT_CHARS = 7_200
 
 const PY_REPL_WORKER = `
-import ast, contextlib, io, json, sys, traceback
+import ast, contextlib, io, json, os, sys, traceback
 
-_orig_stdout = sys.stdout
+_proto_fd = os.dup(1)
+_orig_stdout = os.fdopen(_proto_fd, "w", encoding="utf-8", buffering=1)
+try:
+    os.dup2(2, 1)
+except OSError:
+    pass
 _orig_stderr = sys.stderr
 _globals = {"__name__": "__main__"}
 

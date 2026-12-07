@@ -12,6 +12,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'n
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isToolInstalledInEnv, probeEnvironment } from './env.js'
 
 export type KbPack =
   | 'playbook'
@@ -365,6 +366,9 @@ export function searchKb(
     }
     if (entry.curated) score += 4.5
     if (entry.pack === 'playbook') score += 3
+    if (entry.pack === 'kali' && entry.id.includes('/tools/') && isToolInstalledInEnv(leafLc)) {
+      score += 3.5
+    }
 
     hits.push({ entry, score })
   }
@@ -389,12 +393,18 @@ export function formatKbSearchResult(
     `# LCL 离线知识库检索: "${query}"${options.pack ? ` [pack=${options.pack}]` : ''} (命中 ${hits.length} / 总 ${cached.index.total})`,
     '',
   ]
+  const envSnap = probeEnvironment()
   for (const { entry } of hits) {
     const star = entry.curated ? '★ ' : ''
     const refNote = entry.refs?.length ? ` · +${entry.refs.length}附文` : ''
-    lines.push(`- ${star}\`lcl://kb/${entry.id}\` [${entry.pack}${refNote}] — ${entry.title}: ${clipText(entry.description, 130)}`)
+    let envTag = ''
+    if (entry.pack === 'kali' && entry.id.includes('/tools/')) {
+      const leaf = entry.id.split('/').at(-1) ?? ''
+      envTag = isToolInstalledInEnv(leaf, envSnap) ? ' · ✓已装' : ' · ✗未装'
+    }
+    lines.push(`- ${star}\`lcl://kb/${entry.id}\` [${entry.pack}${envTag}${refNote}] — ${entry.title}: ${clipText(entry.description, 130)}`)
   }
-  lines.push('', '用法: `lcl_read(uri="lcl://kb/<id>")` 或带行号/过滤 `lcl_read(uri="lcl://kb/<id>?pattern=<正则>#L1-L120")`')
+  lines.push('', '用法: `lcl_read(uri="lcl://kb/<id>")` · 查本机真实已装工具与非交互用法: `lcl_read(uri="lcl://env")`')
   return lines.join('\n')
 }
 
@@ -694,6 +704,7 @@ const SYNAPTIC_HINT_RULES: HintRule[] = [
   { pattern: /\b(?:seccomp|apparmor|selinux|docker\.sock|container\s+escape|kubernetes|kubelet|rbac|eks|gke|aks)\b|容器逃逸/i, ids: ['secskills/exploiting-containers', 'secskills/escaping-hardened-containers'], weight: 10 },
   { pattern: /\b(?:aws|s3\s+bucket|iam\s+policy|assume-role|minio|gcp|azure)\b/i, ids: ['secskills/exploiting-cloud-platforms'], weight: 8 },
   { pattern: /\b(?:aslr|pie|canary|relro|rop|glibc|heap|pwn|elf|gdb|anti-?debug|ptrace)\b|栈保护|反调试/i, ids: ['secskills/analyzing-binaries', 'secskills/exploiting-memory-corruption'], weight: 9 },
+  { pattern: /\b(?:radare2|rabin2|r2ghidra|ghidra|jadx|diec|pyinstaller|\.pyc\b|\.jar\b|\.class\b|\.apk\b|decompile|upx)\b|反编译|加壳/i, ids: ['secskills/analyzing-binaries', 'kali/reverse-engineering/tools/radare2', 'kali/reverse-engineering/tools/jadx'], weight: 9.5 },
   { pattern: /\b(?:grpc|protobuf)\b/i, ids: ['secskills/attacking-grpc-protobuf'], weight: 10 },
   { pattern: /\b(?:next\.js|nextjs|x-middleware-subrequest|rsc)\b/i, ids: ['bughunter/hunt-nextjs'], weight: 10 },
   { pattern: /\b(?:spring\s*boot|springboot|actuator|spel)\b/i, ids: ['bughunter/hunt-springboot'], weight: 10 },

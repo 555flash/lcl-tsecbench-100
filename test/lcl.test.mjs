@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -22,8 +22,10 @@ import {
   extractPatternFingerprints,
   extractTargetDeadEndId,
   formatKbHintLine,
+  formatKbSearchResult,
   isReentrancyRejection,
   isStrictLclAgent,
+  isToolInstalledInEnv,
   LclAgentDriver,
   LclEvalPool,
   LclStore,
@@ -31,8 +33,13 @@ import {
   loadKbIndex,
   matchesCidr,
   parseLclUri,
+  probeEnvironment,
   readKbEntry,
   renderBoard,
+  renderEnvCategory,
+  renderEnvOverview,
+  renderEnvSearch,
+  renderLclHelp,
   renderWorldMarkdown,
   resolveGraphObject,
   sanitizePatternText,
@@ -3809,6 +3816,118 @@ test('v1.5 EntityGraph generality: non-network firmware/repo hierarchy (contains
     assert.match(childrenView.message, /\/bin\/httpd/)
     assert.match(childrenView.message, /binary/)
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('v1.6 lcl://help & lcl://env URI grammar and self-describing zero-lying environment probe', () => {
+  assert.deepEqual(parseLclUri('lcl://help'), { kind: 'help' })
+  assert.deepEqual(parseLclUri('lcl://index'), { kind: 'help' })
+  assert.deepEqual(parseLclUri('lcl://env'), { kind: 'env' })
+  assert.deepEqual(parseLclUri('lcl://tools'), { kind: 'env' })
+  assert.deepEqual(parseLclUri('lcl://env/re'), { kind: 'env', category: 're' })
+  assert.deepEqual(parseLclUri('lcl://env?q=radare&refresh=1'), { kind: 'env', query: 'radare', refresh: true })
+
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'lcl-env-probe-'))
+  try {
+    const binDir = path.join(tmp, 'bin')
+    const spDir = path.join(tmp, 'site-packages')
+    const wlDir = path.join(tmp, 'wordlists')
+    const winDir = path.join(tmp, 'win')
+    mkdirSync(binDir, { recursive: true })
+    mkdirSync(path.join(spDir, 'r2pipe-1.9.4.dist-info'), { recursive: true })
+    mkdirSync(path.join(spDir, 'pwntools-4.14.0.dist-info'), { recursive: true })
+    mkdirSync(wlDir, { recursive: true })
+    mkdirSync(winDir, { recursive: true })
+
+    for (const bin of ['r2', 'rabin2', 'diec', 'jadx', 'custom-mytool']) {
+      const fp = path.join(binDir, bin)
+      writeFileSync(fp, '#!/bin/sh\necho ok\n')
+      chmodSync(fp, 0o755)
+    }
+    writeFileSync(path.join(wlDir, 'rockyou.txt'), 'password\n123456\n')
+    writeFileSync(path.join(winDir, 'Rubeus.exe'), 'MZ')
+
+    const snap = probeEnvironment({
+      pathDirs: [binDir],
+      sitePackagesDirs: [spDir],
+      env: { PATH: binDir, WORDLISTS: wlDir, LCL_WIN: winDir },
+    })
+
+    assert.equal(isToolInstalledInEnv('radare2', snap), true)
+    assert.equal(isToolInstalledInEnv('diec', snap), true)
+    assert.equal(isToolInstalledInEnv('jadx', snap), true)
+    assert.equal(isToolInstalledInEnv('ghidra-headless', snap), false)
+
+    const overview = renderEnvOverview(snap)
+    assert.match(overview, /lcl:\/\/env\/re/)
+    assert.match(overview, /rockyou\.txt/)
+    assert.match(overview, /1 个 Windows PE/)
+
+    const reView = renderEnvCategory('re', snap)
+    assert.match(reView, /r2 \(radare2\)/)
+    assert.match(reView, /import r2pipe/)
+    assert.match(reView, /diec -j/)
+    assert.match(reView, /未装（勿盲调）.*analyzeHeadless/)
+
+    const searchView = renderEnvSearch('custom-mytool', snap)
+    assert.match(searchView, /custom-mytool/)
+    const assetSearch = renderEnvSearch('rockyou', snap)
+    assert.match(assetSearch, /rockyou\.txt/)
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('v1.6 out-of-the-box lcl_read: lcl://help, lcl://env work before .lcl/ init, invalid URI self-guides, KB tags installed status', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'lcl-v16-ootb-'))
+  try {
+    const { ctx, tools, agentsMap } = createMockDshHost(dir)
+    await apply(ctx, { globalPatternsPath: 'off' })
+    const cmd = makeAgent('cmd-1', { depth: 0 })
+    agentsMap.set('cmd-1', cmd)
+    const lclRead = tools.get('lcl_read')
+
+    const helpRes = await lclRead.execute({ uri: 'lcl://help' }, { agent: cmd })
+    assert.equal(helpRes.ok, true)
+    assert.match(helpRes.message, /lcl:\/\/env/)
+    assert.match(helpRes.message, /lcl:\/\/scope/)
+    assert.match(helpRes.message, /lcl:\/\/kb/)
+
+    const envRes = await lclRead.execute({ uri: 'lcl://env' }, { agent: cmd })
+    assert.equal(envRes.ok, true)
+    assert.match(envRes.message, /当前运行环境真实能力清单/)
+
+    const badRes = await lclRead.execute({ uri: 'lcl://nonexistent-ns' }, { agent: cmd })
+    assert.equal(badRes.ok, false)
+    assert.match(badRes.message, /未识别的 LCL URI/)
+    assert.match(badRes.message, /LCL 伪协议目录/)
+
+    const kbSearch = formatKbSearchResult('radare2', { pack: 'kali' })
+    assert.match(kbSearch, /kali\/reverse-engineering\/tools\/radare2/)
+    assert.match(kbSearch, /✓已装|✗未装/)
+
+    const reHints = suggestKbHints('binary is packed with UPX and has .jar bytecode to decompile via jadx')
+    assert.ok(reHints.some((h) => h.id === 'secskills/analyzing-binaries'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('v1.6 LclEvalPool isolates C-level fd 1 writes so native libs (r2pipe/pwntools) never corrupt JSON framing', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'lcl-eval-fd1-'))
+  const pool = new LclEvalPool()
+  try {
+    const res = await pool.eval(dir, {
+      session: 'fd1-test',
+      code: 'import os\nos.write(1, b"RAW_C_STDOUT_WITHOUT_NEWLINE")\nprint("clean_py_stdout")\n40 + 2',
+      timeoutMs: 10_000,
+    })
+    assert.equal(res.ok, true)
+    assert.match(res.stdout, /clean_py_stdout/)
+    assert.equal(res.result, '42')
+  } finally {
+    pool.disposeAll()
     rmSync(dir, { recursive: true, force: true })
   }
 })

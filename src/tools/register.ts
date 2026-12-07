@@ -5,6 +5,7 @@
  * 收口（complete）只是申请，收口被拒会明确回传原因。
  */
 import path from 'node:path'
+import { probeEnvironment, renderEnvCategory, renderEnvOverview, renderEnvSearch, renderLclHelp } from '../memory/env.js'
 import { formatKbList, formatKbSearchResult, readKbEntry } from '../memory/kb.js'
 import { normalizeScopeRules } from '../memory/scope.js'
 import { appendCrossPattern, LclStore, loadCrossPatterns } from '../memory/store.js'
@@ -529,8 +530,10 @@ export function registerLclTools({
   ctx.tools.register({
     name: 'lcl_read',
     description:
-      '按需无损读取 LCL 共享介质与离线渗透知识库：优先传伪协议 uri（如 lcl://graph、lcl://obj/<id>[/children|/neighbors]、lcl://matrix、lcl://scope、lcl://world、lcl://leads、lcl://node/<id>、lcl://refute/<eXXX>、lcl://raw/<文件>?pattern=<正则>#L1-L80、'
-      + '以及离线知识库 lcl://kb、lcl://kb/search?q=<关键词>、lcl://kb/gtfo/<命令>、lcl://kb/pat/<主题>、lcl://kb/<id>?pattern=<正则>#L1-L120）；'
+      '按需无损读取 LCL 共享介质、真实运行环境能力与离线渗透知识库：优先传伪协议 uri（`lcl://help` 查看完整自解释目录；'
+      + '环境与工具 `lcl://env` / `lcl://env/re` / `lcl://env/assets` / `lcl://env?q=<词>`；'
+      + '实体与边界 `lcl://scope` / `lcl://graph` / `lcl://obj/<id>` / `lcl://matrix` / `lcl://leads` / `lcl://raw/<文件>?pattern=<正则>`；'
+      + '离线知识库 `lcl://kb` / `lcl://kb/search?q=<词>` / `lcl://kb/gtfo/<命令>` / `lcl://kb/pat/<主题>`）；'
       + '也兼容 view/section/refute_id/query/raw 参数；省略参数返回完整 state.md。',
     parameters: {
       type: 'object',
@@ -538,7 +541,7 @@ export function registerLclTools({
         uri: {
           type: 'string',
           description:
-            '推荐伪协议句柄：lcl://scope | lcl://graph[?include=all] | lcl://obj/<id>[/children|/neighbors] | lcl://matrix[?obj=<id>&kind=<kind>] | lcl://world | lcl://leads | lcl://node/<id> | lcl://section/<名> | lcl://raw/list | lcl://raw/<文件>?pattern=<正则>#L1-L80 | lcl://refute/<eXXX> | lcl://state | lcl://kb | lcl://kb/search?q=<词> | lcl://kb/gtfo/<命令> | lcl://kb/pat/<主题> | lcl://kb/<id>#L1-L120。',
+            '推荐伪协议句柄（不确定时直接传 lcl://help 查看目录）：lcl://help | lcl://env[/re|web|ad|firmware|crypto|python|assets][?q=<词>] | lcl://scope | lcl://graph[?include=all] | lcl://obj/<id>[/children|/neighbors] | lcl://matrix[?obj=<id>&kind=<kind>] | lcl://leads | lcl://raw/list | lcl://raw/<文件>?pattern=<正则>#L1-L80 | lcl://refute/<eXXX> | lcl://state | lcl://kb | lcl://kb/search?q=<词> | lcl://kb/gtfo/<命令> | lcl://kb/pat/<主题>。',
         },
         view: {
           type: 'string',
@@ -572,7 +575,20 @@ export function registerLclTools({
       if (rawUriInput) {
         parsedUri = parseLclUri(rawUriInput)
         if (!parsedUri) {
-          return { ok: false, message: `无法解析的 LCL URI: ${rawUriInput}` }
+          return { ok: false, message: renderLclHelp(rawUriInput) }
+        }
+        if (parsedUri.kind === 'help') {
+          return { ok: true, message: renderLclHelp() }
+        }
+        if (parsedUri.kind === 'env') {
+          const snap = probeEnvironment({ ...(parsedUri.refresh ? { refresh: true } : {}) })
+          if (parsedUri.query) {
+            return { ok: true, message: renderEnvSearch(parsedUri.query, snap) }
+          }
+          if (parsedUri.category) {
+            return { ok: true, message: renderEnvCategory(parsedUri.category, snap) }
+          }
+          return { ok: true, message: renderEnvOverview(snap) }
         }
         if (parsedUri.kind === 'kb') {
           const kbDir = lifecycle.config.kbDir

@@ -312,6 +312,63 @@ RUN if [ "$LCL_TOOLSET" = "full" ] && [ "$LCL_EXTRA_TOOLS" = "1" ]; then \
     cd / ; rm -rf /tmp/lcl-win ; \
     fi
 
+# 9c) 逆向 / 无头反编译 / Pwn / 字节码标准开源工具链（与 kb/skills/analyzing-binaries 及 kali/reverse-engineering 对齐）
+#     - APT：ltrace / checksec / apktool / cmake（用于按需构建 r2ghidra / pycdc 等原生反编译器）
+#     - radare2（r2 / rabin2 / rasm2 / radiff2 / 内置 pdc）+ r2pipe（供 lcl_eval 持久无头编程分析）
+#     - r2ghidra（Ghidra Sleigh C 反编译器插件 pdg/pdgj，源码针对当前 glibc 编译，失败降级不中断）
+#     - Java/Android：jadx（覆盖 .jar/.class/.dex/.apk）+ cfr（单 class/jar 轻量反编译）
+#     - Go 符号恢复：GoReSym
+#     - Python 字节码与 Pwn：ROPgadget / pyinstxtractor-ng / xdis + Ruby one_gadget / seccomp-tools
+RUN if [ "$LCL_TOOLSET" = "full" ] && [ "$LCL_EXTRA_TOOLS" = "1" ]; then \
+    set -eu ; \
+    ARCH="${TARGETARCH:-amd64}" ; \
+    PIP_ARGS="--no-cache-dir" ; \
+    if [ -n "$PIP_INDEX_URL" ]; then PIP_ARGS="$PIP_ARGS -i $PIP_INDEX_URL"; fi ; \
+    apt-get update && apt-get install -y --no-install-recommends \
+      ltrace checksec apktool cmake \
+    && rm -rf /var/lib/apt/lists/* ; \
+    "$LCL_VENV/bin/pip" install $PIP_ARGS r2pipe ROPgadget pyinstxtractor-ng xdis ; \
+    gem install one_gadget seccomp-tools --no-document || echo "[lcl] 跳过 one_gadget/seccomp-tools" ; \
+    mkdir -p "$LCL_TOOLS/bin" "$LCL_TOOLS/jadx" "$LCL_TOOLS/cfr" /tmp/lcl-re ; \
+    cd /tmp/lcl-re ; \
+    echo "[lcl] radare2 6.2.6 (r2 / rabin2)" ; \
+    if [ "$ARCH" = "amd64" ]; then \
+      curl -fsSL -o radare2.deb "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2_6.2.6_amd64.deb" \
+        && dpkg -i radare2.deb ; \
+      curl -fsSL -o radare2-dev.deb "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-dev_6.2.6_amd64.deb" \
+        && dpkg -i radare2-dev.deb || true ; \
+    fi ; \
+    echo "[lcl] jadx 1.5.1 (Java/Android)" ; \
+    curl -fsSL -o jadx.zip "https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip" ; \
+    unzip -q -o jadx.zip -d "$LCL_TOOLS/jadx" ; \
+    ln -sf "$LCL_TOOLS/jadx/bin/jadx" "$LCL_TOOLS/bin/jadx" ; \
+    echo "[lcl] cfr 0.152 (Java .jar/.class)" ; \
+    curl -fsSL -o "$LCL_TOOLS/cfr/cfr.jar" "https://github.com/leibnitz27/cfr/releases/download/0.152/cfr-0.152.jar" ; \
+    printf '#!/bin/sh\nexec java -jar %s/cfr/cfr.jar "$@"\n' "$LCL_TOOLS" > "$LCL_TOOLS/bin/cfr" ; \
+    chmod +x "$LCL_TOOLS/bin/cfr" ; \
+    if [ "$ARCH" = "amd64" ]; then \
+      echo "[lcl] GoReSym 3.4.1 (Go 二进制符号恢复)" ; \
+      curl -fsSL -o goresym.zip "https://github.com/mandiant/GoReSym/releases/download/v3.4.1/GoReSym-linux.zip" ; \
+      unzip -q -o goresym.zip -d goresym ; \
+      find goresym -maxdepth 2 -type f -name 'GoReSym*' -exec cp {} "$LCL_TOOLS/bin/GoReSym" \; ; \
+    fi ; \
+    echo "[lcl] pycdc (Python .pyc 反编译器，源码编译)" ; \
+    ( git clone --depth 1 https://github.com/zrax/pycdc /tmp/lcl-re/pycdc \
+      && cmake -S /tmp/lcl-re/pycdc -B /tmp/lcl-re/pycdc/build -DCMAKE_BUILD_TYPE=Release \
+      && cmake --build /tmp/lcl-re/pycdc/build -j"$(nproc)" \
+      && cp /tmp/lcl-re/pycdc/build/pycdc /tmp/lcl-re/pycdc/build/pycdas "$LCL_TOOLS/bin/" ) \
+      || echo "[lcl] 跳过 pycdc" ; \
+    echo "[lcl] r2ghidra (Ghidra Sleigh 反编译插件，匹配当前 glibc 编译)" ; \
+    ( git clone --depth 1 --branch 6.2.6 --recurse-submodules --shallow-submodules https://github.com/radareorg/r2ghidra /tmp/lcl-re/r2ghidra \
+      && cd /tmp/lcl-re/r2ghidra \
+      && ./configure --with-r2=/usr \
+      && make -j"$(nproc)" \
+      && make install ) \
+      || echo "[lcl] 跳过 r2ghidra（保留 radare2 内置 pdc）" ; \
+    chmod +x "$LCL_TOOLS/bin"/* 2>/dev/null || true ; \
+    cd / ; rm -rf /tmp/lcl-re ; \
+    fi
+
 # 10) 工具链自检（构建期即暴露缺失，避免「装了个空壳镜像」）
 RUN if [ "$LCL_TOOLSET" = "full" ]; then \
     echo "== LCL 工具链自检 ==" ; \
@@ -324,7 +381,8 @@ RUN if [ "$LCL_TOOLSET" = "full" ]; then \
     for t in certipy ldeep smbmap mitm6 coercer adidnsdump donpapi pywerview \
              aclpwn gpp-decrypt pypykatz lsassy wafw00f sslyze arjun ropper \
              volatility3 unblob jefferson responder commix xsstrike enum4linux-ng nxc \
-             feroxbuster nuclei chisel ligolo-agent httpx subfinder katana dnsx gau naabu upx ; do \
+             feroxbuster nuclei chisel ligolo-agent httpx subfinder katana dnsx gau naabu upx \
+             r2 rabin2 jadx cfr GoReSym pycdc checksec ltrace apktool ROPgadget one_gadget seccomp-tools ; do \
       if command -v "$t" >/dev/null 2>&1; then echo "  ok   $t"; else echo "  MISS $t"; fi ; \
     done ; \
     if [ "$LCL_EXTRA_TOOLS" = "1" ]; then \

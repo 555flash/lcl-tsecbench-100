@@ -52,6 +52,18 @@ export {
   renderMatrixMarkdown,
 } from './memory/world.js'
 export {
+  probeEnvironment,
+  resetEnvironmentProbeCache,
+  isToolInstalledInEnv,
+  renderEnvOverview,
+  renderEnvCategory,
+  renderEnvSearch,
+  renderLclHelp,
+  type EnvCategory,
+  type EnvProbeSnapshot,
+  type EnvProbeOptions,
+} from './memory/env.js'
+export {
   canonicalizeLocator,
   extractHostCandidate,
   ipv4ToInt,
