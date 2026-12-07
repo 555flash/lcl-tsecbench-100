@@ -27,6 +27,7 @@
 export type ParsedLclUri =
   | { kind: 'help' }
   | { kind: 'env'; category?: string; query?: string; refresh?: boolean }
+  | { kind: 'event'; eventId: string }
   | { kind: 'world' }
   | { kind: 'scope' }
   | { kind: 'graph'; includeAll?: boolean }
@@ -109,6 +110,9 @@ export function parseLclUri(input: string): ParsedLclUri | null {
         ...(refresh ? { refresh: true } : {}),
       }
     }
+    case 'event':
+    case 'ev':
+      return rest ? { kind: 'event', eventId: rest } : { kind: 'state' }
     case 'world':
       return { kind: 'world' }
     case 'scope':
@@ -246,7 +250,30 @@ export function parseLclUri(input: string): ParsedLclUri | null {
         ...(maxLines !== undefined ? { maxLines } : {}),
       }
     }
-    default:
+    default: {
+      // Polymorphic zero-error shorthand resolution ("开箱即用"):
+      //   - lcl://o01[/children|/neighbors] -> obj
+      //   - lcl://e001 -> event
+      //   - lcl://e007.txt -> raw file
+      if (/^o\d+$/i.test(host)) {
+        const sub = rest.toLowerCase()
+        if (sub === 'children' || sub === 'neighbors') {
+          return { kind: 'obj', target: host, subview: sub }
+        }
+        return { kind: 'obj', target: host, subview: 'overview' }
+      }
+      if (/^e\d+$/i.test(host) && !rest) {
+        return { kind: 'event', eventId: host }
+      }
+      if (/\.(?:txt|log|out|json|md)$/i.test(host) && !rest) {
+        const pattern = params.get('pattern')?.trim() || undefined
+        return {
+          kind: 'raw',
+          raw: host,
+          ...(pattern ? { pattern } : {}),
+        }
+      }
       return null
+    }
   }
 }

@@ -1,12 +1,16 @@
 /**
- * src/runtime/shell-pool.ts — 战役级共享持久 PTY Shell 池（彻底消除干员退出导致会话销毁）。
+ * src/runtime/shell-pool.ts — 战役级共享持久终端池（底层由原生 `tmux` 驱动，彻底移除手写 Python PTY 桥接）。
  *
- * 生命周期绑定到战役根目录（storeRoot），而非单个子代理会话：
- *   - 任意干员 open 的交互式 Shell / SSH / 反弹监听 / 代理隧道，在干员退出或换人后继续存活；
- *   - 其它干员可直接通过 shell_id exec/read/signal 无缝接管同一上下文；
- *   - 仅当主动 close 或战役进入 completed/blocked 硬刹车（triggerHardStop）时统一销毁。
+ * 设计哲学（开箱即用、回归成熟开源社区标准）：
+ *   1. 优先采用原生 `tmux`：真实 VT 终端仿真、`capture-pane -p` 天然输出零 ANSI 乱码的干净文本、
+ *      `remain-on-exit on` 保证短命进程退出码与尾屏绝不丢失；
+ *   2. 看板与工具回显同步暴露原生 `tmuxSession` 名：干员既可用 `lcl_shell`，
+ *      也可在 `bash` 里用最熟的 `tmux capture-pane -pt <session>` / `tmux send-keys` 无缝接管同一会话；
+ *   3. 生命周期绑定到战役根目录（storeRoot），仅在主动 `close` 或战役硬刹车（`triggerHardStop`）时统一销毁；
+ *   4. 无 `tmux` 的极简/Windows 宿主自动退化为标准管道子进程，零外部强依赖。
  */
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type { SharedShellView } from '../memory/types.js'
@@ -21,159 +25,24 @@ const MAX_WAIT_MS = 600_000
 const DEFAULT_IDLE_MS = 800
 const MIN_IDLE_MS = 150
 const MAX_IDLE_MS = 10_000
+const TMUX_POLL_MS = 50
 
-const PTY_HELPER_PY = `
-import errno, fcntl, os, pty, select, signal, struct, sys, termios, time
+let cachedTmuxAvailable: boolean | null = null
 
-argv = sys.argv[1:]
-if not argv:
-    sys.exit(2)
-
-pid, master_fd = pty.fork()
-if pid == 0:
-    os.environ["TERM"] = "xterm-256color"
-    os.environ["COLUMNS"] = "160"
-    os.environ["LINES"] = "40"
-    try:
-        os.execvp(argv[0], argv)
-    except Exception as exc:
-        sys.stderr.write(f"exec failed: {exc}\\n")
-        os._exit(127)
-
-try:
-    fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
-except Exception:
-    pass
-
-stopping = False
-
-def terminate_child():
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except Exception:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except Exception:
-            pass
-    deadline = time.monotonic() + 0.3
-    while time.monotonic() < deadline:
-        try:
-            wpid, _ = os.waitpid(pid, os.WNOHANG)
-            if wpid == pid:
-                return
-        except ChildProcessError:
-            return
-        time.sleep(0.03)
-    try:
-        os.killpg(pid, signal.SIGKILL)
-    except Exception:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except Exception:
-            pass
-
-def on_signal(signum, frame):
-    global stopping
-    stopping = True
-    terminate_child()
-    try:
-        os.close(master_fd)
-    except Exception:
-        pass
-    os._exit(0)
-
-signal.signal(signal.SIGTERM, on_signal)
-signal.signal(signal.SIGHUP, on_signal)
-
-stdin_fd = sys.stdin.fileno()
-stdout_fd = sys.stdout.fileno()
-stdin_open = True
-exit_code = 0
-
-while not stopping:
-    rlist = [master_fd]
-    if stdin_open:
-        rlist.append(stdin_fd)
-    try:
-        ready, _, _ = select.select(rlist, [], [], 0.05)
-    except InterruptedError:
-        continue
-    except Exception:
-        break
-
-    if master_fd in ready:
-        try:
-            data = os.read(master_fd, 8192)
-        except OSError as exc:
-            if exc.errno == errno.EIO:
-                data = b""
-            else:
-                break
-        if not data:
-            break
-        try:
-            os.write(stdout_fd, data)
-        except Exception:
-            break
-
-    if stdin_open and stdin_fd in ready:
-        try:
-            chunk = os.read(stdin_fd, 4096)
-        except OSError:
-            chunk = b""
-        if not chunk:
-            stdin_open = False
-            terminate_child()
-            break
-        off = 0
-        while off < len(chunk):
-            try:
-                written = os.write(master_fd, chunk[off:])
-                off += max(1, written)
-            except OSError:
-                break
-
-    try:
-        wpid, status = os.waitpid(pid, os.WNOHANG)
-        if wpid == pid:
-            exit_code = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else ((status >> 8) & 0xff)
-            while True:
-                try:
-                    rr, _, _ = select.select([master_fd], [], [], 0.02)
-                    if not rr:
-                        break
-                    tail = os.read(master_fd, 8192)
-                    if not tail:
-                        break
-                    os.write(stdout_fd, tail)
-                except Exception:
-                    break
-            break
-    except ChildProcessError:
-        break
-
-try:
-    os.close(master_fd)
-except Exception:
-    pass
-sys.exit(exit_code)
-`
-
-let cachedPythonPty: boolean | null = null
-
-function hasPythonPty(): boolean {
-  if (cachedPythonPty !== null) return cachedPythonPty
+export function hasTmux(): boolean {
+  if (process.env.LCL_SHELL_BACKEND === 'pipe') return false
+  if (cachedTmuxAvailable !== null) return cachedTmuxAvailable
   if (process.platform === 'win32') {
-    cachedPythonPty = false
+    cachedTmuxAvailable = false
     return false
   }
   try {
-    const res = spawnSync('python3', ['-c', 'import pty'], { stdio: 'ignore', timeout: 3000 })
-    cachedPythonPty = res.status === 0
+    const res = spawnSync('tmux', ['-V'], { stdio: 'ignore', timeout: 2000 })
+    cachedTmuxAvailable = res.status === 0
   } catch {
-    cachedPythonPty = false
+    cachedTmuxAvailable = false
   }
-  return cachedPythonPty
+  return cachedTmuxAvailable
 }
 
 function sanitizeTerminalText(raw: string): string {
@@ -194,26 +63,98 @@ function sanitizeShellId(raw: string): string {
     .slice(0, 28)
 }
 
+function makeTmuxSessionName(storeRoot: string, id: string): string {
+  const hash = createHash('sha1').update(storeRoot).digest('hex').slice(0, 6)
+  const cleanId = sanitizeShellId(id).replace(/[^a-z0-9_-]/g, '-') || 'sh'
+  return `lcl-${hash}-${cleanId}`
+}
+
 function clampMs(val: unknown, fallback: number, min: number, max: number): number {
   const n = typeof val === 'number' && Number.isFinite(val) ? Math.floor(val) : fallback
   return Math.max(min, Math.min(max, n))
 }
 
-function killChildProcessGroup(child: ChildProcess, sig: NodeJS.Signals): void {
-  const pid = child.pid
-  if (pid && process.platform !== 'win32') {
+function killPidOrGroup(pid: number | undefined, sig: NodeJS.Signals): void {
+  if (!pid || pid <= 0) return
+  if (process.platform !== 'win32') {
     try {
       process.kill(-pid, sig)
       return
     } catch {
-      // fallback to direct child signal
+      // fallback to direct pid
     }
   }
   try {
-    child.kill(sig)
+    process.kill(pid, sig)
   } catch {
-    // ignore already exited child
+    // ignore already exited
   }
+}
+
+function runTmux(args: string[], timeoutMs = 4000): { ok: boolean; stdout: string; stderr: string; status: number | null } {
+  const res = spawnSync('tmux', args, { encoding: 'utf8', timeout: timeoutMs })
+  return {
+    ok: res.status === 0,
+    stdout: typeof res.stdout === 'string' ? res.stdout : '',
+    stderr: typeof res.stderr === 'string' ? res.stderr : '',
+    status: res.status,
+  }
+}
+
+function captureTmuxPane(session: string, historyLines = 500): string {
+  const res = runTmux(['capture-pane', '-p', '-J', '-S', `-${historyLines}`, '-t', session])
+  if (!res.ok) return ''
+  return res.stdout.replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n+$/, '')
+}
+
+function queryTmuxPaneState(session: string): { exists: boolean; alive: boolean; pid?: number; exitCode: number | null } {
+  const res = runTmux(['list-panes', '-t', session, '-F', '#{pane_pid} #{pane_dead} #{pane_dead_status}'])
+  if (!res.ok || !res.stdout.trim()) {
+    return { exists: false, alive: false, exitCode: null }
+  }
+  const first = res.stdout.trim().split('\n')[0]!.trim().split(/\s+/)
+  const pid = Number.parseInt(first[0] ?? '', 10)
+  const dead = first[1] === '1'
+  const deadStatus = Number.parseInt(first[2] ?? '', 10)
+  return {
+    exists: true,
+    alive: !dead,
+    ...(Number.isFinite(pid) ? { pid } : {}),
+    exitCode: dead && Number.isFinite(deadStatus) ? deadStatus : null,
+  }
+}
+
+function computeScreenDelta(before: string, after: string): string {
+  if (!before) return after
+  if (after === before) return ''
+  if (after.startsWith(before)) {
+    return after.slice(before.length).replace(/^\n+/, '')
+  }
+  const beforeLines = before.split('\n')
+  const afterLines = after.split('\n')
+  let prefix = 0
+  const minLen = Math.min(beforeLines.length, afterLines.length)
+  while (prefix < minLen && beforeLines[prefix] === afterLines[prefix]) {
+    prefix += 1
+  }
+  if (prefix > 0) {
+    return afterLines.slice(prefix).join('\n').replace(/^\n+/, '')
+  }
+  // Scrollback shifted: align tail of beforeLines with a prefix of afterLines
+  const maxAnchor = Math.min(beforeLines.length, afterLines.length)
+  for (let overlap = maxAnchor; overlap >= 1; overlap -= 1) {
+    let matched = true
+    for (let k = 0; k < overlap; k += 1) {
+      if (beforeLines[beforeLines.length - overlap + k] !== afterLines[k]) {
+        matched = false
+        break
+      }
+    }
+    if (matched) {
+      return afterLines.slice(overlap).join('\n').replace(/^\n+/, '')
+    }
+  }
+  return after
 }
 
 export type SharedShellSignal = 'ctrl-c' | 'ctrl-d' | 'ctrl-z' | 'SIGTERM' | 'SIGKILL'
@@ -221,6 +162,8 @@ export type SharedShellSignal = 'ctrl-c' | 'ctrl-d' | 'ctrl-z' | 'SIGTERM' | 'SI
 interface ShellRecord {
   id: string
   storeRoot: string
+  backend: 'tmux' | 'pipe'
+  tmuxSession?: string
   node?: string
   command?: string
   summary?: string
@@ -228,8 +171,9 @@ interface ShellRecord {
   startedAt: number
   lastUsedAt: number
   status: 'alive' | 'exited'
+  pid?: number
   exitCode: number | null
-  child: ChildProcess
+  child?: ChildProcess
   buffer: string
   totalChars: number
   outputSeq: number
@@ -271,15 +215,32 @@ export class LclShellPool {
     return map
   }
 
+  private refreshTmuxState(rec: ShellRecord): void {
+    if (rec.backend !== 'tmux' || !rec.tmuxSession) return
+    const st = queryTmuxPaneState(rec.tmuxSession)
+    if (st.pid) rec.pid = st.pid
+    rec.status = st.alive ? 'alive' : 'exited'
+    if (!st.alive && st.exitCode !== null) rec.exitCode = st.exitCode
+    if (st.exists) {
+      const cap = captureTmuxPane(rec.tmuxSession)
+      if (cap) rec.buffer = cap
+    }
+  }
+
   private findShell(storeRoot: string, id: string): ShellRecord {
     const cleanId = String(id ?? '').trim()
     if (!cleanId) throw new Error('必须提供共享 Shell 的 id（先调 action="list" 查看）')
     const map = this.campaignMap(storeRoot)
-    const hit = map.get(cleanId) ?? [...map.values()].find((s) => s.id.toLowerCase() === cleanId.toLowerCase())
+    const hit =
+      map.get(cleanId)
+      ?? [...map.values()].find(
+        (s) => s.id.toLowerCase() === cleanId.toLowerCase() || s.tmuxSession?.toLowerCase() === cleanId.toLowerCase(),
+      )
     if (!hit) {
       const avail = [...map.values()].map((s) => `${s.id}(${s.status})`).join(', ')
       throw new Error(`未找到共享 Shell "${cleanId}"（当前可用: ${avail || '无'}）`)
     }
+    if (hit.backend === 'tmux') this.refreshTmuxState(hit)
     return hit
   }
 
@@ -305,11 +266,13 @@ export class LclShellPool {
   private toView(rec: ShellRecord): SharedShellView {
     const lines = rec.buffer.split('\n').map((l) => l.trim()).filter(Boolean)
     const lastLine = lines.at(-1)?.slice(-120)
+    const pid = rec.pid ?? rec.child?.pid
     return {
       id: rec.id,
+      ...(rec.tmuxSession ? { tmuxSession: rec.tmuxSession } : {}),
       ...(rec.node ? { node: rec.node } : {}),
       status: rec.status,
-      ...(rec.child.pid ? { pid: rec.child.pid } : {}),
+      ...(pid ? { pid } : {}),
       ...(rec.command ? { command: rec.command } : {}),
       ...(rec.summary ? { summary: rec.summary } : {}),
       createdBy: rec.createdBy,
@@ -348,13 +311,54 @@ export class LclShellPool {
       const lineCount = output.split(/\r?\n/).length
       const head = output.slice(0, 3000)
       const tail = output.slice(-3000)
-      return `[输出共 ${output.length} 字符/${lineCount} 行，全文已归档 raw:${rawFile}，可用 lcl_read(uri="lcl://raw/${rawFile}?pattern=...") 检索]\n${head}\n... [中间省略 ${output.length - 6000} 字符] ...\n${tail}`
+      return `[输出共 ${output.length} 字符/${lineCount} 行，全文已归档 raw:${rawFile}（.lcl/raw/${rawFile}，可用原生 read/grep 或 lcl_read(uri="lcl://raw/${rawFile}?pattern=...") 检索）]\n${head}\n... [中间省略 ${output.length - 6000} 字符] ...\n${tail}`
     } catch {
       return `${output.slice(0, maxChars)}\n... [truncated]`
     }
   }
 
-  private async waitForSettle(
+  private async waitForTmuxSettle(
+    rec: ShellRecord,
+    beforeScreen: string,
+    waitMs: number,
+    idleMs: number,
+  ): Promise<{ output: string; timedOut: boolean }> {
+    const session = rec.tmuxSession!
+    const begin = Date.now()
+    let lastScreen = beforeScreen
+    let lastChangedAt = begin
+    let sawChange = false
+
+    for (;;) {
+      const now = Date.now()
+      const st = queryTmuxPaneState(session)
+      if (st.pid) rec.pid = st.pid
+      rec.status = st.alive ? 'alive' : 'exited'
+      if (!st.alive && st.exitCode !== null) rec.exitCode = st.exitCode
+
+      const curScreen = st.exists ? captureTmuxPane(session) : rec.buffer
+      if (curScreen) rec.buffer = curScreen
+
+      if (curScreen !== lastScreen) {
+        lastScreen = curScreen
+        lastChangedAt = now
+        sawChange = true
+      }
+
+      if (!st.alive) {
+        return { output: computeScreenDelta(beforeScreen, lastScreen), timedOut: false }
+      }
+      if (sawChange && now - lastChangedAt >= idleMs) {
+        return { output: computeScreenDelta(beforeScreen, lastScreen), timedOut: false }
+      }
+      if (now - begin >= waitMs) {
+        return { output: computeScreenDelta(beforeScreen, lastScreen), timedOut: true }
+      }
+      await new Promise((resolve) => setTimeout(resolve, TMUX_POLL_MS))
+    }
+  }
+
+  private async waitForPipeSettle(
     rec: ShellRecord,
     startOffset: number,
     waitMs: number,
@@ -433,6 +437,9 @@ export class LclShellPool {
   ): Promise<{ view: SharedShellView; output: string }> {
     const canonical = canonicalRoot(storeRoot) ?? storeRoot
     const map = this.campaignMap(canonical)
+    for (const rec of map.values()) {
+      if (rec.backend === 'tmux') this.refreshTmuxState(rec)
+    }
     const aliveCount = [...map.values()].filter((s) => s.status === 'alive').length
     if (aliveCount >= MAX_ALIVE_PER_CAMPAIGN) {
       throw new Error(`当前战役存活共享 Shell 已达上限 (${MAX_ALIVE_PER_CAMPAIGN})，请先 list 并 close 不再需要的会话。`)
@@ -441,25 +448,72 @@ export class LclShellPool {
     const id = this.allocateId(map, opts.name)
     const command = typeof opts.command === 'string' && opts.command.trim() ? opts.command.trim() : undefined
     const cwd = opts.cwd && existsSync(opts.cwd) ? opts.cwd : process.cwd()
-
-    const usePty = hasPythonPty()
-    const targetArgv = command
-      ? ['/bin/bash', '--noprofile', '--norc', '-lc', command]
-      : ['/bin/bash', '--noprofile', '--norc', usePty ? '-i' : '-s']
-
-    const spawnCmd = usePty ? 'python3' : process.platform === 'win32' ? 'cmd.exe' : targetArgv[0]!
-    const spawnArgs = usePty
-      ? ['-u', '-c', PTY_HELPER_PY, ...targetArgv]
-      : process.platform === 'win32'
-        ? (command ? ['/c', command] : [])
-        : targetArgv.slice(1)
-
     const tmpDir = path.join(canonical, 'tmp')
     try {
       mkdirSync(tmpDir, { recursive: true })
     } catch {
       // ignore
     }
+
+    const waitMs = clampMs(opts.waitMs, DEFAULT_OPEN_WAIT_MS, 100, MAX_WAIT_MS)
+    const idleMs = clampMs(opts.idleMs, DEFAULT_OPEN_IDLE_MS, MIN_IDLE_MS, MAX_IDLE_MS)
+
+    // Path A: Native tmux backend (clean VT rendering + zero ANSI noise + native bash takeover)
+    if (hasTmux()) {
+      const tmuxSession = makeTmuxSessionName(canonical, id)
+      // Clean up any stale session with the exact same name
+      runTmux(['kill-session', '-t', tmuxSession])
+
+      const envPrefix = [
+        'env',
+        '-u', 'BENCHMARK_TOKEN',
+        '-u', 'BENCHMARK_BASE_URL',
+        'PS1=lcl> ',
+        'TERM=xterm-256color',
+        `TMPDIR=${tmpDir}`,
+      ]
+      const shellCmd = command
+        ? [...envPrefix, '/bin/bash', '--noprofile', '--norc', '-c', command]
+        : [...envPrefix, '/bin/bash', '--noprofile', '--norc', '-i']
+
+      const created = runTmux([
+        'new-session', '-d',
+        '-s', tmuxSession,
+        '-x', '160', '-y', '40',
+        '-c', cwd,
+        '--', ...shellCmd,
+        ';', 'set-option', '-t', tmuxSession, 'remain-on-exit', 'on',
+        ';', 'set-option', '-t', tmuxSession, 'history-limit', '5000',
+      ])
+
+      if (created.ok) {
+        const now = Date.now()
+        const rec: ShellRecord = {
+          id,
+          storeRoot: canonical,
+          backend: 'tmux',
+          tmuxSession,
+          ...(opts.node?.trim() ? { node: opts.node.trim() } : {}),
+          ...(command ? { command } : {}),
+          ...(opts.summary?.trim() ? { summary: opts.summary.trim() } : {}),
+          createdBy: opts.worker?.trim() || 'worker',
+          startedAt: now,
+          lastUsedAt: now,
+          status: 'alive',
+          exitCode: null,
+          buffer: '',
+          totalChars: 0,
+          outputSeq: 0,
+          listeners: new Set(),
+          execQueue: Promise.resolve(),
+        }
+        map.set(id, rec)
+        const { output } = await this.waitForTmuxSettle(rec, '', waitMs, idleMs)
+        return { view: this.toView(rec), output: this.archiveAndCapOutput(rec, output) }
+      }
+    }
+
+    // Path B: Minimal pipe fallback when tmux is unavailable (e.g. bare Windows / minimal host)
     const childEnv: Record<string, string | undefined> = {
       ...process.env,
       PS1: 'lcl> ',
@@ -468,6 +522,11 @@ export class LclShellPool {
     }
     delete childEnv.BENCHMARK_TOKEN
     delete childEnv.BENCHMARK_BASE_URL
+
+    const spawnCmd = process.platform === 'win32' ? 'cmd.exe' : '/bin/bash'
+    const spawnArgs = process.platform === 'win32'
+      ? (command ? ['/c', command] : [])
+      : (command ? ['--noprofile', '--norc', '-c', command] : ['--noprofile', '--norc', '-s'])
 
     const child = spawn(spawnCmd, spawnArgs, {
       cwd,
@@ -480,6 +539,7 @@ export class LclShellPool {
     const rec: ShellRecord = {
       id,
       storeRoot: canonical,
+      backend: 'pipe',
       ...(opts.node?.trim() ? { node: opts.node.trim() } : {}),
       ...(command ? { command } : {}),
       ...(opts.summary?.trim() ? { summary: opts.summary.trim() } : {}),
@@ -487,6 +547,7 @@ export class LclShellPool {
       startedAt: now,
       lastUsedAt: now,
       status: 'alive',
+      ...(child.pid ? { pid: child.pid } : {}),
       exitCode: null,
       child,
       buffer: '',
@@ -511,9 +572,7 @@ export class LclShellPool {
       for (const notify of rec.listeners) notify()
     })
 
-    const waitMs = clampMs(opts.waitMs, DEFAULT_OPEN_WAIT_MS, 100, MAX_WAIT_MS)
-    const idleMs = clampMs(opts.idleMs, DEFAULT_OPEN_IDLE_MS, MIN_IDLE_MS, MAX_IDLE_MS)
-    const { output } = await this.waitForSettle(rec, 0, waitMs, idleMs)
+    const { output } = await this.waitForPipeSettle(rec, 0, waitMs, idleMs)
     return { view: this.toView(rec), output: this.archiveAndCapOutput(rec, output) }
   }
 
@@ -524,21 +583,43 @@ export class LclShellPool {
   ): Promise<{ view: SharedShellView; output: string; timedOut: boolean }> {
     const rec = this.findShell(storeRoot, id)
     const run = async (): Promise<{ view: SharedShellView; output: string; timedOut: boolean }> => {
-      if (rec.status !== 'alive' || !rec.child.stdin || rec.child.stdin.destroyed) {
+      const waitMs = clampMs(opts.waitMs, DEFAULT_EXEC_WAIT_MS, 100, MAX_WAIT_MS)
+      const idleMs = clampMs(opts.idleMs, DEFAULT_IDLE_MS, MIN_IDLE_MS, MAX_IDLE_MS)
+      const rawInput = String(opts.input ?? '')
+      rec.lastUsedAt = Date.now()
+
+      if (rec.backend === 'tmux' && rec.tmuxSession) {
+        this.refreshTmuxState(rec)
+        if (rec.status !== 'alive') {
+          throw new Error(`共享 Shell "${rec.id}" 已退出 (exitCode=${rec.exitCode ?? '?'})，无法继续写入。`)
+        }
+        const beforeScreen = captureTmuxPane(rec.tmuxSession)
+        const normalized = rawInput.replace(/\r\n/g, '\n').replace(/\n$/, '')
+        const lines = normalized.split('\n')
+        for (let i = 0; i < lines.length; i += 1) {
+          const line = lines[i]!
+          if (line.length > 0) {
+            runTmux(['send-keys', '-t', rec.tmuxSession, '-l', '--', line])
+          }
+          const isLast = i === lines.length - 1
+          if (!isLast || opts.newline !== false) {
+            runTmux(['send-keys', '-t', rec.tmuxSession, 'Enter'])
+          }
+        }
+        const { output, timedOut } = await this.waitForTmuxSettle(rec, beforeScreen, waitMs, idleMs)
+        rec.lastUsedAt = Date.now()
+        return { view: this.toView(rec), output: this.archiveAndCapOutput(rec, output), timedOut }
+      }
+
+      if (rec.status !== 'alive' || !rec.child?.stdin || rec.child.stdin.destroyed) {
         throw new Error(`共享 Shell "${rec.id}" 已退出 (exitCode=${rec.exitCode ?? '?'})，无法继续写入。`)
       }
       const startOffset = rec.totalChars
-      const rawInput = String(opts.input ?? '')
       const payload = opts.newline === false ? rawInput : `${rawInput.replace(/\r?\n$/, '')}\n`
-      rec.lastUsedAt = Date.now()
-
       await new Promise<void>((resolve, reject) => {
-        rec.child.stdin!.write(payload, 'utf8', (err) => (err ? reject(err) : resolve()))
+        rec.child!.stdin!.write(payload, 'utf8', (err) => (err ? reject(err) : resolve()))
       })
-
-      const waitMs = clampMs(opts.waitMs, DEFAULT_EXEC_WAIT_MS, 100, MAX_WAIT_MS)
-      const idleMs = clampMs(opts.idleMs, DEFAULT_IDLE_MS, MIN_IDLE_MS, MAX_IDLE_MS)
-      const { output, timedOut } = await this.waitForSettle(rec, startOffset, waitMs, idleMs)
+      const { output, timedOut } = await this.waitForPipeSettle(rec, startOffset, waitMs, idleMs)
       rec.lastUsedAt = Date.now()
       return { view: this.toView(rec), output: this.archiveAndCapOutput(rec, output), timedOut }
     }
@@ -551,6 +632,10 @@ export class LclShellPool {
   read(storeRoot: string, id: string, opts: { tailLines?: number } = {}): { view: SharedShellView; output: string } {
     const rec = this.findShell(storeRoot, id)
     const limit = clampMs(opts.tailLines, 80, 1, 300)
+    if (rec.backend === 'tmux' && rec.tmuxSession) {
+      const cap = captureTmuxPane(rec.tmuxSession, Math.max(limit * 2, 500))
+      if (cap) rec.buffer = cap
+    }
     const lines = rec.buffer.split('\n')
     const output = this.archiveAndCapOutput(rec, lines.slice(-limit).join('\n'))
     return { view: this.toView(rec), output }
@@ -565,18 +650,32 @@ export class LclShellPool {
     if (rec.status !== 'alive') {
       return { view: this.toView(rec), output: '' }
     }
-    const startOffset = rec.totalChars
     rec.lastUsedAt = Date.now()
+
+    if (rec.backend === 'tmux' && rec.tmuxSession) {
+      const beforeScreen = captureTmuxPane(rec.tmuxSession)
+      if (sig === 'SIGTERM' || sig === 'SIGKILL') {
+        killPidOrGroup(rec.pid, sig)
+        const { output } = await this.waitForTmuxSettle(rec, beforeScreen, 400, 150)
+        return { view: this.toView(rec), output: this.archiveAndCapOutput(rec, output) }
+      }
+      const key = sig === 'ctrl-c' ? 'C-c' : sig === 'ctrl-d' ? 'C-d' : 'C-z'
+      runTmux(['send-keys', '-t', rec.tmuxSession, key])
+      const { output } = await this.waitForTmuxSettle(rec, beforeScreen, 600, 200)
+      return { view: this.toView(rec), output: this.archiveAndCapOutput(rec, output) }
+    }
+
+    const startOffset = rec.totalChars
     if (sig === 'SIGTERM' || sig === 'SIGKILL') {
-      killChildProcessGroup(rec.child, sig)
-      await this.waitForSettle(rec, startOffset, 400, 150)
+      killPidOrGroup(rec.child?.pid, sig)
+      await this.waitForPipeSettle(rec, startOffset, 400, 150)
       return { view: this.toView(rec), output: this.archiveAndCapOutput(rec, this.sliceFrom(rec, startOffset)) }
     }
     const ctrlByte = sig === 'ctrl-c' ? '\x03' : sig === 'ctrl-d' ? '\x04' : '\x1a'
-    if (rec.child.stdin && !rec.child.stdin.destroyed) {
+    if (rec.child?.stdin && !rec.child.stdin.destroyed) {
       rec.child.stdin.write(ctrlByte, 'utf8')
     }
-    const { output } = await this.waitForSettle(rec, startOffset, 600, 200)
+    const { output } = await this.waitForPipeSettle(rec, startOffset, 600, 200)
     return { view: this.toView(rec), output: this.archiveAndCapOutput(rec, output) }
   }
 
@@ -584,20 +683,28 @@ export class LclShellPool {
     const canonical = canonicalRoot(storeRoot) ?? storeRoot
     const map = this.campaignMap(canonical)
     const rec = this.findShell(canonical, id)
-    if (rec.status === 'alive') {
+
+    if (rec.backend === 'tmux' && rec.tmuxSession) {
+      runTmux(['kill-session', '-t', rec.tmuxSession])
+      rec.status = 'exited'
+      map.delete(rec.id)
+      return true
+    }
+
+    if (rec.status === 'alive' && rec.child) {
       try {
         rec.child.stdin?.end()
       } catch {
         // ignore
       }
-      killChildProcessGroup(rec.child, 'SIGTERM')
+      killPidOrGroup(rec.child.pid, 'SIGTERM')
       await new Promise<void>((resolve) => {
-        if (rec.status === 'exited') {
+        if (rec.status === 'exited' || !rec.child) {
           resolve()
           return
         }
         const t = setTimeout(() => {
-          if (rec.status === 'alive') killChildProcessGroup(rec.child, 'SIGKILL')
+          if (rec.status === 'alive') killPidOrGroup(rec.child?.pid, 'SIGKILL')
           resolve()
         }, 250)
         t.unref?.()
@@ -616,7 +723,10 @@ export class LclShellPool {
     const out: ShellRecord[] = []
     for (const [root, map] of this.campaigns) {
       if (canonical && root !== canonical) continue
-      for (const rec of map.values()) out.push(rec)
+      for (const rec of map.values()) {
+        if (rec.backend === 'tmux') this.refreshTmuxState(rec)
+        out.push(rec)
+      }
     }
     return out
       .sort((a, b) => {
@@ -642,13 +752,16 @@ export class LclShellPool {
     LIVE_POOLS.delete(this.selfRef)
     for (const map of this.campaigns.values()) {
       for (const rec of map.values()) {
-        if (rec.status === 'alive') {
+        if (rec.backend === 'tmux' && rec.tmuxSession) {
+          runTmux(['kill-session', '-t', rec.tmuxSession])
+          rec.status = 'exited'
+        } else if (rec.status === 'alive' && rec.child) {
           try {
             rec.child.stdin?.end()
           } catch {
             // ignore
           }
-          killChildProcessGroup(rec.child, 'SIGKILL')
+          killPidOrGroup(rec.child.pid, 'SIGKILL')
           rec.status = 'exited'
         }
       }

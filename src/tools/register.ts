@@ -530,18 +530,16 @@ export function registerLclTools({
   ctx.tools.register({
     name: 'lcl_read',
     description:
-      '按需无损读取 LCL 共享介质、真实运行环境能力与离线渗透知识库：优先传伪协议 uri（`lcl://help` 查看完整自解释目录；'
-      + '环境与工具 `lcl://env` / `lcl://env/re` / `lcl://env/assets` / `lcl://env?q=<词>`；'
-      + '实体与边界 `lcl://scope` / `lcl://graph` / `lcl://obj/<id>` / `lcl://matrix` / `lcl://leads` / `lcl://raw/<文件>?pattern=<正则>`；'
-      + '离线知识库 `lcl://kb` / `lcl://kb/search?q=<词>` / `lcl://kb/gtfo/<命令>` / `lcl://kb/pat/<主题>`）；'
-      + '也兼容 view/section/refute_id/query/raw 参数；省略参数返回完整 state.md。',
+      '按需读取 LCL 共享动态视图与离线知识库（支持多态直达 `lcl://<任意ID>`，如 `lcl://o01` / `lcl://e001` / `lcl://e007.txt`）：'
+      + '核心 3 类入口：`lcl://graph`（实体图）、`lcl://scope` / `lcl://matrix`（边界与缺口）、`lcl://kb/search?q=<词>`（离线技法，自动标已装）；'
+      + '也可查 `lcl://env`（本机工具清单）或 `lcl://help`（完整目录）。普通文件与 `.lcl/raw/` 也可直接用原生 read/grep/bash 读取。',
     parameters: {
       type: 'object',
       properties: {
         uri: {
           type: 'string',
           description:
-            '推荐伪协议句柄（不确定时直接传 lcl://help 查看目录）：lcl://help | lcl://env[/re|web|ad|firmware|crypto|python|assets][?q=<词>] | lcl://scope | lcl://graph[?include=all] | lcl://obj/<id>[/children|/neighbors] | lcl://matrix[?obj=<id>&kind=<kind>] | lcl://leads | lcl://raw/list | lcl://raw/<文件>?pattern=<正则>#L1-L80 | lcl://refute/<eXXX> | lcl://state | lcl://kb | lcl://kb/search?q=<词> | lcl://kb/gtfo/<命令> | lcl://kb/pat/<主题>。',
+            '伪协议句柄（支持多态 ID 直达）：lcl://graph | lcl://o01 | lcl://e001 | lcl://scope | lcl://matrix | lcl://kb/search?q=<词> | lcl://env | lcl://help（兼容全部旧路由）。',
         },
         view: {
           type: 'string',
@@ -652,6 +650,9 @@ export function registerLclTools({
         delete resolvedArgs.query
         if (parsed.kind === 'world' || parsed.kind === 'leads' || parsed.kind === 'scope') {
           resolvedArgs.view = parsed.kind
+        } else if (parsed.kind === 'event') {
+          resolvedArgs.view = 'event'
+          resolvedArgs._eventId = parsed.eventId
         } else if (parsed.kind === 'graph') {
           resolvedArgs.view = 'graph'
           resolvedArgs._includeAll = Boolean(parsed.includeAll)
@@ -714,6 +715,33 @@ export function registerLclTools({
         maxRefutesPerEpoch: lifecycle.config.maxRefutesPerEpoch,
       })
 
+      const renderEventDetail = (eventIdRaw: string): { ok: boolean; message: string } | null => {
+        const ev = events.find((e) => e.id.toLowerCase() === eventIdRaw.trim().toLowerCase())
+        if (!ev) return null
+        const obj = resolveGraphObject(compiled.world.graph, ev.nodeId ?? ev.section, ev.context ?? 'root')
+        const lines: string[] = [
+          `# 事件详情: ${ev.id} (${ev.kind} · ${ev.worker} · Env#${ev.envEpoch ?? 1})`,
+          `- 归属: ${obj ? `${obj.primaryKey} (\`lcl://${obj.id}\`)` : (ev.nodeId ?? ev.section)}`,
+          `- 内容: ${ev.text}`,
+        ]
+        if (ev.raw) {
+          lines.push(`- 原始归档: \`.lcl/raw/${ev.raw}\`（可用原生 \`read\`/\`grep\` 或 \`lcl_read(uri="lcl://raw/${ev.raw}")\` 读取）`)
+        }
+        if (ev.kind === 'deadend') {
+          lines.push(`- 派发反证: \`lcl_read(uri="lcl://refute/${ev.id}")\``)
+        }
+        return { ok: true, message: lines.join('\n') }
+      }
+
+      if (resolvedArgs.view === 'event' && typeof resolvedArgs._eventId === 'string') {
+        const hit = renderEventDetail(resolvedArgs._eventId)
+        if (hit) return hit
+        return {
+          ok: false,
+          message: `未找到事件 "${resolvedArgs._eventId}"（最新事件: ${events.slice(-6).map((e) => e.id).join(', ') || '无'}）`,
+        }
+      }
+
       if (resolvedArgs.view === 'scope') {
         const rules = [
           ...(Array.isArray(compiled.effectiveMeta.scopeRules) ? compiled.effectiveMeta.scopeRules : []),
@@ -755,6 +783,11 @@ export function registerLclTools({
               || o.locators.some((l) => l.canonical.toLowerCase().includes(ref.toLowerCase())),
           )
         if (!obj) {
+          // 多态容错：若模型把事件 ID（如 e001）误传进 lcl://obj/e001，自动转事件详情而非报错
+          if (/^e\d+$/i.test(ref)) {
+            const evHit = renderEventDetail(ref)
+            if (evHit) return evHit
+          }
           const avail = compiled.world.graph.objects.map((o) => `${o.id}(${o.primaryKey})`).join(', ')
           return { ok: false, message: `未找到实体 "${ref}"（可用实体: ${avail || '无'}）` }
         }
@@ -800,6 +833,16 @@ export function registerLclTools({
           compiled.world.nodes.find((n) => n.id.toLowerCase() === targetLc)
           ?? compiled.world.nodes.find((n) => n.id.toLowerCase().includes(targetLc) || targetLc.includes(n.id.toLowerCase()))
         if (!nodeObj) {
+          // 多态容错：若模型把事件 ID（如 e001）或对象 ID（如 o01）误传进 lcl://node/<id>，自动正确路由
+          if (/^e\d+$/i.test(targetLc)) {
+            const evHit = renderEventDetail(targetLc)
+            if (evHit) return evHit
+          }
+          const byObj = compiled.world.graph.objects.find((o) => o.id.toLowerCase() === targetLc)
+          if (byObj) {
+            lifecycle.markSectionExpanded(store.root, byObj.primaryKey, events.at(-1)?.seq ?? 0)
+            return { ok: true, message: renderObjectMarkdown(compiled.world, byObj, events, 'overview') }
+          }
           const avail = compiled.world.nodes.map((n) => n.id).join(', ')
           return { ok: false, message: `未找到节点 "${resolvedArgs.node}"（可用节点: ${avail || '无'}）` }
         }
@@ -908,9 +951,8 @@ export function registerLclTools({
   ctx.tools.register({
     name: 'lcl_shell',
     description:
-      '战役级共享持久 Shell 池（不随单个干员退出关闭，全团可无缝接管）：'
-      + 'open 启动交互 bash 或长驻命令（反弹监听/SSH/代理隧道）；exec 向共享 Shell 发命令并等待输出；'
-      + 'read 读取滚动输出；signal 发送 ctrl-c/ctrl-d/ctrl-z/SIGTERM/SIGKILL；list 列出当前战役所有共享 Shell；close 关闭指定 Shell。',
+      '战役级共享持久终端池（底层由原生 tmux 驱动，不随干员退出关闭；全团既可用 lcl_shell，也可直接用原生 bash `tmux capture-pane/send-keys -t <session>` 无缝接管）：'
+      + 'open 启动交互 bash 或长驻命令（反弹监听/SSH/代理隧道）；exec 发命令并等输出；read 读干净尾屏；signal 发 ctrl-c/ctrl-d/ctrl-z/SIGTERM/SIGKILL；list/close 管理会话。',
     parameters: {
       type: 'object',
       properties: {
@@ -955,9 +997,10 @@ export function registerLclTools({
         }
         const lines = list.map((s) => {
           const nodeTag = s.node ? ` · node=${s.node}` : ''
+          const tmuxTag = s.tmuxSession ? ` · tmux=${s.tmuxSession}` : ''
           const cmdTag = s.summary || s.command || 'interactive bash'
           const tail = s.lastLine ? ` | 最近: ${s.lastLine}` : ''
-          return `- ${s.id} [${s.status}${nodeTag} · by ${s.createdBy}]: ${cmdTag}${tail}`
+          return `- ${s.id} [${s.status}${tmuxTag}${nodeTag} · by ${s.createdBy}]: ${cmdTag}${tail}`
         })
         return { ok: true, message: `# 战役共享 Shell (${list.length})\n${lines.join('\n')}` }
       }
@@ -976,18 +1019,20 @@ export function registerLclTools({
         if (agent) registry.bind(ctx, agent, storePath)
         lifecycle.noteShellActivity(storePath, agent?.session?.id)
         if (res.view.status === 'alive') {
+          const tmuxHint = res.view.tmuxSession ? `（或原生 bash \`tmux capture-pane -pt ${res.view.tmuxSession}\`）` : ''
           lifecycle.broadcastPeerAdvisory(
             storePath,
             agent?.session?.id,
-            `[LCL 共享 Shell 就绪] 队友已启动共享 Shell ${res.view.id}${res.view.node ? ` (${res.view.node})` : ''}，可直接调用 lcl_shell(action="exec", id="${res.view.id}") 复用，无需重复建立连接。`,
+            `[LCL 共享 Shell 就绪] 队友已启动共享 Shell ${res.view.id}${res.view.node ? ` (${res.view.node})` : ''}，可直接调用 lcl_shell(action="exec", id="${res.view.id}")${tmuxHint} 复用，无需重复建立连接。`,
             `shell-open:${res.view.id}`,
             { ...(res.view.node ? { section: res.view.node } : {}), summary: '共享 Shell 就绪广播' },
           )
         }
         const out = res.output.trim() ? res.output : '(已启动，暂无初始输出)'
+        const tmuxNote = res.view.tmuxSession ? ` · tmux:${res.view.tmuxSession}` : ''
         return {
           ok: true,
-          message: `已启动共享 Shell ${res.view.id} [${res.view.status}${res.view.node ? ` · ${res.view.node}` : ''}]\n${out}`,
+          message: `已启动共享 Shell ${res.view.id} [${res.view.status}${tmuxNote}${res.view.node ? ` · ${res.view.node}` : ''}]\n${out}`,
         }
       }
 

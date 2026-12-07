@@ -310,6 +310,8 @@ export interface ActiveWorkerView {
 
 export interface SharedShellView {
   id: string
+  /** 底层为原生 tmux 会话时暴露真实 tmux session 名，干员可直接用原生 bash `tmux` 接管。 */
+  tmuxSession?: string
   node?: string
   status: 'alive' | 'exited'
   pid?: number

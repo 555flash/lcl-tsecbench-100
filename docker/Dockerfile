@@ -369,6 +369,31 @@ RUN if [ "$LCL_TOOLSET" = "full" ] && [ "$LCL_EXTRA_TOOLS" = "1" ]; then \
     cd / ; rm -rf /tmp/lcl-re ; \
     fi
 
+# 9d) Kali 标准肌肉记忆路径软链（让 AI 闭眼第一发命中 /usr/share/wordlists/rockyou.txt 等标准路径，零协议学习税）
+RUN if [ "$LCL_TOOLSET" = "full" ]; then \
+    mkdir -p /usr/share/wordlists/dirb /usr/share/wordlists/dirbuster \
+             /usr/share/seclists/Discovery/Web-Content \
+             /usr/share/seclists/Passwords/Common-Credentials \
+             /usr/share/seclists/Discovery/DNS \
+             /usr/share/windows-resources /usr/share/ysoserial ; \
+    [ -f "$LCL_TOOLS/wordlists/rockyou.txt" ] && ln -sf "$LCL_TOOLS/wordlists/rockyou.txt" /usr/share/wordlists/rockyou.txt || true ; \
+    [ -f "$LCL_TOOLS/wordlists/common.txt" ] && ln -sf "$LCL_TOOLS/wordlists/common.txt" /usr/share/wordlists/dirb/common.txt && ln -sf "$LCL_TOOLS/wordlists/common.txt" /usr/share/wordlists/dirbuster/common.txt && ln -sf "$LCL_TOOLS/wordlists/common.txt" /usr/share/seclists/Discovery/Web-Content/common.txt || true ; \
+    [ -f "$LCL_TOOLS/wordlists/10k-most-common.txt" ] && ln -sf "$LCL_TOOLS/wordlists/10k-most-common.txt" /usr/share/seclists/Passwords/Common-Credentials/10k-most-common.txt || true ; \
+    [ -f "$LCL_TOOLS/wordlists/subdomains-top1million-5000.txt" ] && ln -sf "$LCL_TOOLS/wordlists/subdomains-top1million-5000.txt" /usr/share/seclists/Discovery/DNS/subdomains-top1million-5000.txt || true ; \
+    [ -d "$LCL_TOOLS/win" ] && ln -sfn "$LCL_TOOLS/win" /usr/share/windows-binaries && ln -sfn "$LCL_TOOLS/win" /usr/share/windows-resources/binaries || true ; \
+    [ -f "$LCL_TOOLS/ysoserial/ysoserial-all.jar" ] && ln -sf "$LCL_TOOLS/ysoserial/ysoserial-all.jar" /usr/share/ysoserial/ysoserial.jar || true ; \
+    [ -x "$LCL_TOOLS/bin/Responder" ] && ln -sf "$LCL_TOOLS/bin/Responder" "$LCL_TOOLS/bin/responder" || true ; \
+    [ -x "$LCL_VENV/bin/Coercer" ] && ln -sf "$LCL_VENV/bin/Coercer" "$LCL_TOOLS/bin/coercer" || true ; \
+    [ -x "$LCL_VENV/bin/DonPAPI" ] && ln -sf "$LCL_VENV/bin/DonPAPI" "$LCL_TOOLS/bin/donpapi" || true ; \
+    [ -x "$LCL_VENV/bin/vol" ] && ln -sf "$LCL_VENV/bin/vol" "$LCL_TOOLS/bin/volatility3" || true ; \
+    for f in "$LCL_VENV"/bin/*.py; do \
+      [ -x "$f" ] || continue ; \
+      stem="$(basename "$f" .py)" ; \
+      ln -sf "$f" "$LCL_TOOLS/bin/impacket-${stem}" ; \
+    done ; \
+    printf 'export PATH="/opt/lcl-tools/bin:/opt/lcl-venv/bin:${PATH}"\n' > /etc/profile.d/lcl-path.sh ; \
+    fi
+
 # 10) 工具链自检（构建期即暴露缺失，避免「装了个空壳镜像」）
 RUN if [ "$LCL_TOOLSET" = "full" ]; then \
     echo "== LCL 工具链自检 ==" ; \
@@ -397,6 +422,8 @@ COPY scripts ./scripts
 COPY locale ./locale
 COPY test ./test
 COPY kb ./kb
+RUN ln -sfn /opt/lcl-agent/bundles/dsh-preset-lcl/kb /opt/lcl-kb
+ENV LCL_KB=/opt/lcl-kb
 COPY docker ./docker
 COPY docker/runner.mjs /opt/lcl-agent/runner.mjs
 

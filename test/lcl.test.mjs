@@ -3931,3 +3931,125 @@ test('v1.6 LclEvalPool isolates C-level fd 1 writes so native libs (r2pipe/pwnto
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('v1.7 extractCommandTargets separates real outbound targets from SSRF query, HTTP header, and POST body payload IPs', () => {
+  // 1) SSRF URL query parameter must NOT be flagged as outbound target
+  const ssrfQuery = extractCommandTargets(
+    'curl -s "http://10.0.184.152/proxy?url=http://169.254.169.254/latest/meta-data/"',
+  )
+  assert.deepEqual(ssrfQuery, ['http://10.0.184.152/proxy'])
+
+  // 2) HTTP headers (-H) and POST body (-d / --data-raw) payload IPs must NOT trigger false scope blocks
+  const hdrAndBody = extractCommandTargets(
+    'curl -H "X-Forwarded-For: 127.0.0.1" -H "Host: 10.0.184.74" -d \'{"callback":"http://169.254.169.254/"}\' http://10.0.184.152/api',
+  )
+  assert.deepEqual(hdrAndBody, ['http://10.0.184.152/api'])
+
+  // 3) Python lcl_eval SSRF payload must only report outer target, NOT embedded json.url
+  const pySsrf = extractCommandTargets(
+    'import requests\nrequests.post("http://10.0.184.152/ssrf", json={"url": "http://169.254.169.254/latest/meta-data/"})',
+  )
+  assert.deepEqual(pySsrf, ['http://10.0.184.152/ssrf'])
+
+  // 4) Direct out-of-scope probes MUST STILL be caught
+  assert.deepEqual(extractCommandTargets('curl http://169.254.169.254/latest/meta-data/'), ['http://169.254.169.254/latest/meta-data/'])
+  assert.ok(extractCommandTargets('nmap -sV 10.0.184.0/24').includes('10.0.184.0/24'))
+  assert.ok(extractCommandTargets('ssh root@10.0.184.74 id').includes('10.0.184.74'))
+  assert.deepEqual(
+    extractCommandTargets('import requests\nrequests.get("http://10.0.184.74/secret")'),
+    ['http://10.0.184.74/secret'],
+  )
+})
+
+test('v1.7 polymorphic lcl:// ID resolution: lcl://e001, lcl://o01, lcl://node/e001, lcl://obj/e001, lcl://file.txt work seamlessly', async () => {
+  assert.deepEqual(parseLclUri('lcl://e001'), { kind: 'event', eventId: 'e001' })
+  assert.deepEqual(parseLclUri('lcl://o01'), { kind: 'obj', target: 'o01', subview: 'overview' })
+  assert.deepEqual(parseLclUri('lcl://o01/neighbors'), { kind: 'obj', target: 'o01', subview: 'neighbors' })
+  assert.deepEqual(parseLclUri('lcl://e007.txt?pattern=flag'), { kind: 'raw', raw: 'e007.txt', pattern: 'flag' })
+
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'lcl-v17-poly-'))
+  try {
+    const { ctx, tools, agentsMap } = createMockDshHost(dir)
+    await apply(ctx, { globalPatternsPath: 'off' })
+    const cmd = makeAgent('cmd-1', { depth: 0 })
+    const w1 = makeAgent('w-1', { depth: 1, parentSession: 'cmd-1', name: 'deep-web' })
+    agentsMap.set('cmd-1', cmd)
+    agentsMap.set('w-1', w1)
+    const lclWrite = tools.get('lcl_write')
+    const lclRead = tools.get('lcl_read')
+
+    await lclWrite.execute({ kind: 'init', text: 'Test polymorphic URIs', target_hint: '10.0.184.152:80' }, { agent: cmd })
+    await lclWrite.execute(
+      { kind: 'finding', node: '10.0.184.152:80', text: 'Found SSRF endpoint /proxy?url=' },
+      { agent: w1 },
+    )
+    mkdirSync(path.join(dir, '.lcl', 'raw'), { recursive: true })
+    writeFileSync(path.join(dir, '.lcl', 'raw', 'e001.txt'), 'line1\nsecret_line\nline3\n')
+
+    // Direct shorthand lcl://e001, lcl://o01, AND misrouted lcl://node/e001 & lcl://obj/e001 all succeed!
+    const evDirect = await lclRead.execute({ uri: 'lcl://e001' }, { agent: cmd })
+    assert.equal(evDirect.ok, true)
+    assert.match(evDirect.message, /事件详情: e001/)
+    assert.match(evDirect.message, /\/proxy\?url=/)
+
+    const evViaNode = await lclRead.execute({ uri: 'lcl://node/e001' }, { agent: cmd })
+    assert.equal(evViaNode.ok, true)
+    assert.match(evViaNode.message, /事件详情: e001/)
+
+    const evViaObj = await lclRead.execute({ uri: 'lcl://obj/e001' }, { agent: cmd })
+    assert.equal(evViaObj.ok, true)
+    assert.match(evViaObj.message, /事件详情: e001/)
+
+    const objDirect = await lclRead.execute({ uri: 'lcl://o01' }, { agent: cmd })
+    assert.equal(objDirect.ok, true)
+    assert.match(objDirect.message, /10\.0\.184\.152:80/)
+
+    const rawDirect = await lclRead.execute({ uri: 'lcl://e001.txt?pattern=secret' }, { agent: cmd })
+    assert.equal(rawDirect.ok, true)
+    assert.match(rawDirect.message, /secret_line/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('v1.7 native tmux LclShellPool exposes tmuxSession on board & allows clean exec/read/close', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'lcl-v17-tmux-'))
+  try {
+    const { ctx, tools, agentsMap } = createMockDshHost(dir)
+    await apply(ctx, { globalPatternsPath: 'off' })
+    const cmd = makeAgent('cmd-1', { depth: 0 })
+    const w1 = makeAgent('w-1', { depth: 1, parentSession: 'cmd-1', name: 'deep-sh' })
+    agentsMap.set('cmd-1', cmd)
+    agentsMap.set('w-1', w1)
+    const lclWrite = tools.get('lcl_write')
+    const lclShell = tools.get('lcl_shell')
+
+    await lclWrite.execute({ kind: 'init', text: 'Test tmux shell pool' }, { agent: cmd })
+    const opened = await lclShell.execute(
+      { action: 'open', name: 'sh-tmux', node: '10.0.184.152', summary: 'test session' },
+      { agent: w1 },
+    )
+    assert.equal(opened.ok, true)
+    assert.match(opened.message, /sh-tmux/)
+
+    const execRes = await lclShell.execute(
+      { action: 'exec', id: 'sh-tmux', input: 'echo TMUX_NATIVE_MARKER_99' },
+      { agent: w1 },
+    )
+    assert.equal(execRes.ok, true)
+    assert.match(execRes.message, /TMUX_NATIVE_MARKER_99/)
+
+    const listed = await lclShell.execute({ action: 'list' }, { agent: cmd })
+    assert.equal(listed.ok, true)
+    assert.match(listed.message, /sh-tmux/)
+    // On hosts with tmux installed, tmuxSession is exposed directly for native takeover
+    if (opened.message.includes('tmux:')) {
+      assert.match(listed.message, /tmux=lcl-/)
+    }
+
+    const closed = await lclShell.execute({ action: 'close', id: 'sh-tmux' }, { agent: cmd })
+    assert.equal(closed.ok, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

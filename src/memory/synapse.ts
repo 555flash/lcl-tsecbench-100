@@ -1164,8 +1164,9 @@ export function renderBoard({
     p0.push(`🔌 战役共享 Shell (${aliveShells.length} · 全团直连，不随干员退出关闭):`)
     for (const s of aliveShells.slice(0, 4)) {
       const nodeTag = s.node ? ` · ${s.node}` : ''
+      const tmuxTag = s.tmuxSession ? ` · tmux:${s.tmuxSession}` : ''
       const desc = s.summary || s.command || 'interactive bash'
-      p0.push(`  - ${s.id} [alive${nodeTag}]: ${clip(desc, 55)}`)
+      p0.push(`  - ${s.id} [alive${tmuxTag}${nodeTag}]: ${clip(desc, 55)}`)
     }
   }
 
@@ -1359,7 +1360,8 @@ export function renderRecoverySnapshot(
     optional.push(`## 🔌 存活共享 Shell (${aliveShells.length})`)
     for (const s of aliveShells) {
       const nodeTag = s.node ? ` · ${s.node}` : ''
-      optional.push(`- ${s.id} [alive${nodeTag}]: ${clip(s.summary || s.command || 'interactive bash', 80)}`)
+      const tmuxTag = s.tmuxSession ? ` · tmux:${s.tmuxSession}` : ''
+      optional.push(`- ${s.id} [alive${tmuxTag}${nodeTag}]: ${clip(s.summary || s.command || 'interactive bash', 80)}`)
     }
   }
   const unconsumed = world.leads

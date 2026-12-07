@@ -204,37 +204,234 @@ export function evaluateScope(input: EvaluateScopeInput): ScopeDecision {
   return { decision: 'default_allow' }
 }
 
+const PAYLOAD_VALUE_FLAGS = new Set([
+  '-h', '--header', '--headers',
+  '-d', '--data', '--data-raw', '--data-binary', '--data-urlencode', '--data-ascii', '--json',
+  '-f', '--form', '--form-string',
+  '-b', '--cookie', '-a', '--user-agent', '-e', '--referer',
+  '--post-data', '--body-data',
+])
+
+const PAYLOAD_VALUE_PREFIXES = [
+  '--header=', '--headers=', '--data=', '--data-raw=', '--data-binary=', '--data-urlencode=',
+  '--data-ascii=', '--json=', '--form=', '--cookie=', '--user-agent=', '--referer=',
+  '--post-data=', '--body-data=', '-H', '-d',
+]
+
+function tokenizeShellSegments(command: string): string[][] {
+  const segments: string[][] = []
+  let curSeg: string[] = []
+  let curTok = ''
+  let inSingle = false
+  let inDouble = false
+  let escaped = false
+  let hasTok = false
+
+  const pushTok = () => {
+    if (hasTok) {
+      curSeg.push(curTok)
+      curTok = ''
+      hasTok = false
+    }
+  }
+  const pushSeg = () => {
+    pushTok()
+    if (curSeg.length > 0) {
+      segments.push(curSeg)
+      curSeg = []
+    }
+  }
+
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!
+    if (escaped) {
+      curTok += ch
+      hasTok = true
+      escaped = false
+      continue
+    }
+    if (inSingle) {
+      if (ch === '\'') inSingle = false
+      else {
+        curTok += ch
+        hasTok = true
+      }
+      continue
+    }
+    if (inDouble) {
+      if (ch === '\\') escaped = true
+      else if (ch === '"') inDouble = false
+      else {
+        curTok += ch
+        hasTok = true
+      }
+      continue
+    }
+    if (ch === '\\') {
+      escaped = true
+      continue
+    }
+    if (ch === '\'') {
+      inSingle = true
+      hasTok = true
+      continue
+    }
+    if (ch === '"') {
+      inDouble = true
+      hasTok = true
+      continue
+    }
+    if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
+      pushSeg()
+      continue
+    }
+    if (/\s/.test(ch)) {
+      pushTok()
+      continue
+    }
+    curTok += ch
+    hasTok = true
+  }
+  pushSeg()
+  return segments
+}
+
+function stripUrlQueryAndFragment(urlStr: string): string {
+  const clean = urlStr.replace(/^['"`(]+|['"`,;)}\]]+$/g, '').trim()
+  return clean.replace(/[?#].*$/, '')
+}
+
+function isPayloadFlagWithInlineValue(tok: string): boolean {
+  const lc = tok.toLowerCase()
+  for (const prefix of PAYLOAD_VALUE_PREFIXES) {
+    const pLc = prefix.toLowerCase()
+    if (prefix.startsWith('--')) {
+      if (lc.startsWith(pLc)) return true
+    } else if (tok.startsWith(prefix) && tok.length > prefix.length) {
+      // e.g. -H"X-Forwarded-For: 127.0.0.1" or -d'{"url":"http://169.254.169.254"}'
+      return true
+    }
+  }
+  return false
+}
+
+function extractTargetsFromCode(code: string): string[] {
+  const primary = new Set<string>()
+  const payloadOnly = new Set<string>()
+  const urlRe = /\b(?:https?|ftp|ssh|mysql|postgres(?:ql)?|redis|s3|ldap|smb):\/\/[^\s'"`<>|;&)]+/gi
+
+  for (const m of code.matchAll(urlRe)) {
+    const origin = stripUrlQueryAndFragment(m[0])
+    const before = code.slice(Math.max(0, (m.index ?? 0) - 48), m.index ?? 0)
+    // JSON/dict payload value inside an outer HTTP call, e.g. json={"url": "http://169.254.169.254/..."}
+    const isEmbeddedPayload = /["'](?:url|target|callback|redirect|next|dest|endpoint|webhook|proxy|uri|src|href|origin)["']\s*:\s*["']?$/i.test(before)
+    if (isEmbeddedPayload) payloadOnly.add(origin)
+    else primary.add(origin)
+  }
+
+  for (const m of code.matchAll(/\barn:[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]*:[0-9*]*:[^\s'"`<>|;&]+/gi)) {
+    primary.add(m[0].replace(/['"`,;)}\]]+$/g, ''))
+  }
+
+  // Remove all already-processed URLs before bare IP/CIDR extraction so neither outer URL IPs nor SSRF payload URLs duplicate/leak
+  const scrubbed = code.replace(urlRe, ' ')
+  for (const m of scrubbed.matchAll(/\b\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}\b/g)) {
+    if (parseIpv4Cidr(m[0])) primary.add(m[0])
+  }
+  for (const m of scrubbed.matchAll(/(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?)(?![\d./])/g)) {
+    const raw = m[1]!
+    const idx = m.index ?? 0
+    const before = scrubbed.slice(Math.max(0, idx - 48), idx)
+    if (/["'](?:x-forwarded-for|x-real-ip|x-client-ip|forwarded|host|url|target|callback|redirect|next|ip)["']\s*:\s*["']?$/i.test(before)) {
+      continue
+    }
+    const ipPart = raw.split(':')[0]!
+    if (ipv4ToInt(ipPart) !== null) primary.add(raw)
+  }
+
+  return primary.size > 0 ? [...primary] : [...payloadOnly]
+}
+
 /**
- * 从执行命令或请求文本中提取可校验的候选目标令牌（IPv4 CIDR、URL、IPv4、ARN、文件路径等），
+ * 从执行命令或请求文本中提取可校验的**真实连接目标**（URL authority、IPv4 CIDR、主机 IPv4、ARN），
  * 供 guard.ts 复用同一套 `evaluateScope` 规则引擎。
+ *
+ * 严格区分「真实外联目标」与「载荷内嵌地址」：
+ *   - 忽略 `-H` / `-d` / `--data*` / `--json` / `-F` / `-b` / `-e` 等 HTTP 头与请求体载荷；
+ *   - 对 URL 仅提取 `scheme://authority`，绝不把 `?url=http://169.254.169.254/...` 等 SSRF 查询参数当成越界目标。
  */
 export function extractCommandTargets(command: string): string[] {
   const text = String(command ?? '')
   if (!text.trim()) return []
+
+  // Direct Python/JS snippet (e.g. from lcl_eval) -> code-aware extractor
+  if (/^\s*(?:import\s+|from\s+\S+\s+import\s+|def\s+|class\s+|async\s+|const\s+|let\s+|var\s+|requests\.|httpx\.|urllib\.|http\.client|socket\.|aiohttp\.)/m.test(text)
+    && !/^\s*(?:curl|wget|nmap|masscan|ffuf|feroxbuster|gobuster|sqlmap|nuclei|ssh|nc|ncat|smbclient|nxc|impacket-|python[23]?\s+-c)\b/i.test(text.trim())) {
+    return extractTargetsFromCode(text)
+  }
+
   const seen = new Set<string>()
   const add = (tok: string) => {
     const clean = tok.replace(/^['"`(]+|['"`,;)}\]]+$/g, '').trim()
     if (clean) seen.add(clean)
   }
 
-  // 1. URLs (http/https/ssh/mysql/redis/ftp/s3/arn)
-  for (const m of text.matchAll(/\b(?:https?|ftp|ssh|mysql|postgres(?:ql)?|redis|s3|ldap|smb):\/\/[^\s'"`<>|;&]+/gi)) {
-    add(m[0])
+  const segments = tokenizeShellSegments(text)
+  const CODE_RUNNERS = new Set(['python', 'python3', 'python2', 'node', 'nodejs', 'ruby', 'perl', 'php'])
+
+  for (const seg of segments) {
+    const head = seg[0]?.split('/').pop()?.toLowerCase().replace(/\.exe$/, '') ?? ''
+    for (let i = 0; i < seg.length; i += 1) {
+      const tok = seg[i]!
+      const tokLc = tok.toLowerCase()
+
+      // Code runner inline snippet (e.g., python3 -c "...") -> code-aware extractor
+      if (CODE_RUNNERS.has(head) && (tok === '-c' || tok === '-e' || tok === '-r') && i + 1 < seg.length) {
+        for (const t of extractTargetsFromCode(seg[i + 1]!)) add(t)
+        i += 1
+        continue
+      }
+
+      // Skip HTTP header / POST body / cookie / referer payload flags (both `-H val` and `--header=val`)
+      if (PAYLOAD_VALUE_FLAGS.has(tokLc)) {
+        i += 1
+        continue
+      }
+      if (isPayloadFlagWithInlineValue(tok)) {
+        continue
+      }
+
+      // 1. URLs -> keep ONLY scheme://authority (never query/fragment SSRF params)
+      const urlMatches = [...tok.matchAll(/\b(?:https?|ftp|ssh|mysql|postgres(?:ql)?|redis|s3|ldap|smb):\/\/[^\s'"`<>|;&]+/gi)]
+      if (urlMatches.length > 0) {
+        for (const m of urlMatches) {
+          add(stripUrlQueryAndFragment(m[0]))
+        }
+        continue
+      }
+
+      // 2. Cloud ARNs
+      for (const m of tok.matchAll(/\barn:[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]*:[0-9*]*:[^\s'"`<>|;&]+/gi)) {
+        add(m[0])
+      }
+
+      // Skip JSON/header-like standalone blobs that aren't host arguments
+      if (/^\s*[\[{]/.test(tok) && /:\s*/.test(tok)) continue
+
+      // 3. IPv4 CIDR ranges (e.g. nmap 10.0.184.0/24)
+      for (const m of tok.matchAll(/\b\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}\b/g)) {
+        if (parseIpv4Cidr(m[0])) add(m[0])
+      }
+
+      // 4. Bare IPv4 / user@IPv4 / IPv4:port
+      for (const m of tok.matchAll(/(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?)(?![\d./])/g)) {
+        const raw = m[1]!
+        const ipPart = raw.split(':')[0]!
+        if (ipv4ToInt(ipPart) !== null) add(raw)
+      }
+    }
   }
-  // 2. Cloud ARNs
-  for (const m of text.matchAll(/\barn:[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]*:[0-9*]*:[^\s'"`<>|;&]+/gi)) {
-    add(m[0])
-  }
-  // 3. IPv4 CIDR ranges (must come before bare IPv4 so range sweeps are evaluated as CIDRs)
-  for (const m of text.matchAll(/\b\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}\b/g)) {
-    if (parseIpv4Cidr(m[0])) add(m[0])
-  }
-  // 4. Bare IPv4 (with optional :port), skipping IPs that are part of an already-captured CIDR
-  for (const m of text.matchAll(/(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?)(?![\d./])/g)) {
-    const raw = m[1]!
-    const ipPart = raw.split(':')[0]!
-    if (ipv4ToInt(ipPart) !== null) add(raw)
-  }
+
   return [...seen]
 }
 
