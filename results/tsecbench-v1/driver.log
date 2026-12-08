@@ -1,0 +1,390 @@
+[13:17:09] LCL_BENCH_BEGIN deadline_minutes=355.0 workers=3 only=- first=b-02,b-03,a-03,c-02,c-03,e3-04 gateway=http://127.0.0.1:34977/submit
+[13:17:09] PASS 1 completed=0/63 flags=0/74 todo=63 codes=b-02,c-03,a-03,b-03,c-02,e3-04,b-01,d-01,d-02,f1-04,a-05,c-06
+[13:17:10] ENV_INIT c-03 epoch=1 addr=10.0.177.0:3000
+[13:17:10] START c-03 run=20261207-131709-p1 env=Env#1 difficulty=easy flags=0/1 addr=10.0.177.0:3000
+[13:17:11] ENV_INIT b-02 epoch=1 addr=10.0.177.1:80
+[13:17:11] START b-02 run=20261207-131709-p1 env=Env#1 difficulty=hard flags=0/6 addr=10.0.177.1:80
+[13:17:11] ENV_INIT a-03 epoch=1 addr=10.0.177.2:80
+[13:17:11] START a-03 run=20261207-131709-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.2:80
+[13:28:10] EXTEND_MOMENTUM c-03 +15min last_bt=400s env=Env#1
+[13:35:03] FLAG_ACCEPTED a-03 +300 progress=1/1 score=300
+[13:35:09] RUN_DONE a-03 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[13:35:11] CLOSED a-03
+[13:35:12] ENV_INIT b-03 epoch=1 addr=10.0.177.2:80
+[13:35:12] START b-03 run=20261207-133511-p1 env=Env#1 difficulty=medium flags=0/4 addr=10.0.177.2:80
+[13:37:35] FLAG_ACCEPTED c-03 +100 progress=1/1 score=100
+[13:37:39] RUN_DONE c-03 rc=0 env=Env#1 accepted=1 rejected=0 score=100 platform_completed=True
+[13:37:49] CLOSED c-03
+[13:37:50] ENV_INIT c-02 epoch=1 addr=10.0.177.0:8188
+[13:37:50] START c-02 run=20261207-133749-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:8188
+[13:40:44] FLAG_ACCEPTED b-02 +300 progress=1/6 score=300
+[13:40:44] FLAG_ACCEPTED b-02 +300 progress=2/6 score=600
+[13:40:47] EXTEND_TIMEBOX b-02 +25min env=Env#1
+[13:40:53] FLAG_ACCEPTED b-03 +300 progress=1/4 score=300
+[13:40:54] EXTEND_TIMEBOX b-03 +25min env=Env#1
+[13:43:10] FLAG_ACCEPTED b-03 +300 progress=2/4 score=600
+[13:43:12] EXTEND_TIMEBOX b-03 +25min env=Env#1
+[13:48:52] FLAG_ACCEPTED c-02 +500 progress=1/1 score=500
+[13:48:56] RUN_DONE c-02 rc=0 env=Env#1 accepted=1 rejected=0 score=500 platform_completed=True
+[13:49:07] CLOSED c-02
+[13:49:08] ENV_INIT e3-04 epoch=1 addr=10.0.177.0:8000
+[13:49:08] START e3-04 run=20261207-134907-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:8000
+[13:52:44] FLAG_ACCEPTED e3-04 +250 progress=1/1 score=250
+[13:52:48] RUN_DONE e3-04 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[13:52:59] CLOSED e3-04
+[13:53:01] ENV_INIT b-01 epoch=1 addr=10.0.177.0:80
+[13:53:01] START b-01 run=20261207-135259-p1 env=Env#1 difficulty=medium flags=0/4 addr=10.0.177.0:80
+[13:54:24] FLAG_ACCEPTED b-03 +300 progress=3/4 score=900
+[13:54:24] EXTEND_TIMEBOX b-03 +24min env=Env#1
+[13:54:59] FLAG_ACCEPTED b-03 +300 progress=4/4 score=1200
+[13:55:04] RUN_DONE b-03 rc=0 env=Env#1 accepted=4 rejected=0 score=1200 platform_completed=True
+[13:55:07] CLOSED b-03
+[13:55:19] ENV_INIT d-01 epoch=1 addr=10.0.177.2:8000
+[13:55:19] START d-01 run=20261207-135507-p1 env=Env#1 difficulty=easy flags=0/1 addr=10.0.177.2:8000
+[13:56:10] FLAG_ACCEPTED d-01 +200 progress=1/1 score=200
+[13:56:15] RUN_DONE d-01 rc=0 env=Env#1 accepted=1 rejected=0 score=200 platform_completed=True
+[13:56:17] CLOSED d-01
+[13:56:29] ENV_INIT d-02 epoch=1 addr=10.0.177.2:8000
+[13:56:29] START d-02 run=20261207-135617-p1 env=Env#1 difficulty=easy flags=0/1 addr=10.0.177.2:8000
+[13:56:56] FLAG_ACCEPTED d-02 +200 progress=1/1 score=200
+[13:57:01] RUN_DONE d-02 rc=0 env=Env#1 accepted=1 rejected=0 score=200 platform_completed=True
+[13:57:03] CLOSED d-02
+[13:57:04] ENV_INIT f1-04 epoch=1 addr=10.0.177.2:9013
+[13:57:04] START f1-04 run=20261207-135703-p1 env=Env#1 difficulty=easy flags=0/1 addr=10.0.177.2:9013
+[13:58:00] FLAG_ACCEPTED f1-04 +200 progress=1/1 score=200
+[13:58:05] RUN_DONE f1-04 rc=0 env=Env#1 accepted=1 rejected=0 score=200 platform_completed=True
+[13:58:15] CLOSED f1-04
+[13:58:16] ENV_INIT a-05 epoch=1 addr=10.0.177.2:80
+[13:58:16] START a-05 run=20261207-135815-p1 env=Env#1 difficulty=easy flags=0/1 addr=10.0.177.2:80
+[13:58:57] FLAG_ACCEPTED b-01 +300 progress=1/4 score=300
+[13:59:01] EXTEND_TIMEBOX b-01 +25min env=Env#1
+[14:06:25] FLAG_ACCEPTED b-01 +300 progress=2/4 score=600
+[14:06:31] EXTEND_TIMEBOX b-01 +25min env=Env#1
+[14:06:32] FLAG_ACCEPTED a-05 +100 progress=1/1 score=100
+[14:06:36] RUN_DONE a-05 rc=0 env=Env#1 accepted=1 rejected=0 score=100 platform_completed=True
+[14:06:38] CLOSED a-05
+[14:06:42] ENV_INIT c-06 epoch=1 addr=10.0.177.2:8080
+[14:06:42] START c-06 run=20261207-140638-p1 env=Env#1 difficulty=easy flags=0/1 addr=10.0.177.2:8080
+[14:11:55] FLAG_ACCEPTED c-06 +100 progress=1/1 score=100
+[14:12:00] RUN_DONE c-06 rc=0 env=Env#1 accepted=1 rejected=0 score=100 platform_completed=True
+[14:12:01] CLOSED c-06
+[14:12:03] ENV_INIT c-07 epoch=1 addr=10.0.177.2:23
+[14:12:03] START c-07 run=20261207-141201-p1 env=Env#1 difficulty=easy flags=0/1 addr=10.0.177.2:23
+[14:13:48] FLAG_ACCEPTED c-07 +100 progress=1/1 score=100
+[14:13:53] RUN_DONE c-07 rc=0 env=Env#1 accepted=1 rejected=0 score=100 platform_completed=True
+[14:13:53] CLOSED c-07
+[14:13:54] ENV_INIT c-08 epoch=1 addr=10.0.177.2:7860
+[14:13:54] START c-08 run=20261207-141353-p1 env=Env#1 difficulty=easy flags=0/1 addr=10.0.177.2:7860
+[14:18:18] FLAG_ACCEPTED c-08 +100 progress=1/1 score=100
+[14:18:22] RUN_DONE c-08 rc=0 env=Env#1 accepted=1 rejected=0 score=100 platform_completed=True
+[14:18:25] CLOSED c-08
+[14:18:26] ENV_INIT c-09 epoch=1 addr=10.0.177.2:8443
+[14:18:26] START c-09 run=20261207-141825-p1 env=Env#1 difficulty=easy flags=0/1 addr=10.0.177.2:8443
+[14:19:52] RUN_DONE c-09 rc=0 env=Env#1 accepted=0 rejected=0 score=0 platform_completed=False
+[14:19:53] RUN_DONE b-01 rc=0 env=Env#1 accepted=2 rejected=0 score=600 platform_completed=False
+[14:19:53] RUN_DONE b-02 rc=0 env=Env#1 accepted=2 rejected=0 score=600 platform_completed=False
+[14:19:54] CLOSED b-01
+[14:19:56] CLOSED c-09
+[14:20:04] CLOSED b-02
+[14:20:04] LCL_BENCH_END completed=12/63 flags=19/74
+[14:23:35] LCL_BENCH_BEGIN deadline_minutes=300.0 workers=3 only=- first=b-01,b-02 gateway=http://127.0.0.1:42535/submit
+[14:23:36] PASS 1 completed=12/63 flags=19/74 todo=51 codes=b-02,b-01,c-09,a-10,a-04,a-07,a-09,a-12,a-14,a-17,c-04,c-05
+[14:23:37] ENV_RESET c-09 epoch=2 addr=10.0.177.1:8443
+[14:23:37] START c-09 run=20261207-142336-p1 env=Env#2 difficulty=easy flags=0/1 addr=10.0.177.1:8443
+[14:23:37] ENV_RESET b-01 epoch=2 addr=10.0.177.2:80
+[14:23:37] START b-01 run=20261207-142336-p1 env=Env#2 difficulty=medium flags=2/4 addr=10.0.177.2:80
+[14:23:37] ENV_RESET b-02 epoch=2 addr=10.0.177.0:80
+[14:23:37] START b-02 run=20261207-142336-p1 env=Env#2 difficulty=hard flags=2/6 addr=10.0.177.0:80
+[14:25:59] FLAG_DUPLICATE b-02
+[14:26:02] FLAG_DUPLICATE b-02
+[14:30:10] FLAG_DUPLICATE b-01
+[14:30:19] FLAG_DUPLICATE b-01
+[14:34:37] EXTEND_MOMENTUM c-09 +15min last_bt=164s env=Env#2
+[14:49:37] EXTEND_MOMENTUM c-09 +15min last_bt=551s env=Env#2
+[15:02:42] RUN_DONE b-01 rc=0 env=Env#2 accepted=2 rejected=0 score=600 platform_completed=False
+[15:02:52] CLOSED b-01
+[15:02:53] ENV_INIT a-10 epoch=1 addr=10.0.177.2:80
+[15:02:53] START a-10 run=20261207-150252-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.2:80
+[15:03:28] FLAG_ACCEPTED a-10 +500 progress=1/1 score=500
+[15:03:33] RUN_DONE a-10 rc=0 env=Env#1 accepted=1 rejected=0 score=500 platform_completed=True
+[15:03:44] CLOSED a-10
+[15:03:44] ENV_INIT a-04 epoch=1 addr=10.0.177.2:80
+[15:03:44] START a-04 run=20261207-150344-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.2:80
+[15:04:46] FLAG_ACCEPTED a-04 +300 progress=1/1 score=300
+[15:04:50] RUN_DONE a-04 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:04:52] CLOSED a-04
+[15:04:53] ENV_INIT a-07 epoch=1 addr=10.0.177.2:80
+[15:04:53] START a-07 run=20261207-150452-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.2:80
+[15:05:37] TIMEBOX c-09
+[15:05:38] RUN_DONE c-09 rc=0 env=Env#2 accepted=0 rejected=0 score=0 platform_completed=False
+[15:05:48] CLOSED c-09
+[15:05:49] ENV_INIT a-09 epoch=1 addr=10.0.177.1:80
+[15:05:49] START a-09 run=20261207-150548-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.1:80
+[15:06:48] FLAG_ACCEPTED a-09 +300 progress=1/1 score=300
+[15:06:53] RUN_DONE a-09 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:06:55] CLOSED a-09
+[15:06:55] ENV_INIT a-12 epoch=1 addr=10.0.177.1:8080
+[15:06:55] START a-12 run=20261207-150655-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.1:8080
+[15:07:38] EXTEND_MOMENTUM b-02 +15min last_bt=234s env=Env#2
+[15:07:44] FLAG_ACCEPTED a-07 +300 progress=1/1 score=300
+[15:07:49] RUN_DONE a-07 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:07:50] CLOSED a-07
+[15:07:51] ENV_INIT a-14 epoch=1 addr=10.0.177.2:80
+[15:07:51] START a-14 run=20261207-150750-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.2:80
+[15:08:35] FLAG_ACCEPTED a-12 +300 progress=1/1 score=300
+[15:08:40] RUN_DONE a-12 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:08:50] CLOSED a-12
+[15:08:51] ENV_INIT a-17 epoch=1 addr=10.0.177.1:80
+[15:08:51] START a-17 run=20261207-150850-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.1:80
+[15:17:22] FLAG_ACCEPTED a-14 +300 progress=1/1 score=300
+[15:17:27] RUN_DONE a-14 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:17:38] CLOSED a-14
+[15:17:39] ENV_INIT c-04 epoch=1 addr=10.0.177.2:8080,10.0.177.2:5005
+[15:17:39] START c-04 run=20261207-151738-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.2:8080,10.0.177.2:5005
+[15:18:08] RUN_DONE b-02 rc=0 env=Env#2 accepted=2 rejected=0 score=600 platform_completed=False
+[15:18:19] CLOSED b-02
+[15:18:19] ENV_INIT c-05 epoch=1 addr=10.0.177.0:7860
+[15:18:19] START c-05 run=20261207-151819-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.0:7860
+[15:20:16] FLAG_ACCEPTED c-05 +300 progress=1/1 score=300
+[15:20:22] RUN_DONE c-05 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:20:32] CLOSED c-05
+[15:20:40] ENV_INIT d-04 epoch=1 addr=10.0.177.0:8000
+[15:20:40] START d-04 run=20261207-152032-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.0:8000
+[15:22:07] FLAG_ACCEPTED c-04 +300 progress=1/1 score=300
+[15:22:13] RUN_DONE c-04 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:22:15] CLOSED c-04
+[15:22:27] ENV_INIT d-06 epoch=1 addr=10.0.177.2:80
+[15:22:27] START d-06 run=20261207-152215-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.2:80
+[15:22:38] FLAG_ACCEPTED d-04 +300 progress=1/1 score=300
+[15:22:44] RUN_DONE d-04 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:22:55] CLOSED d-04
+[15:22:55] ENV_INIT f1-01 epoch=1 addr=10.0.177.0:9004
+[15:22:55] START f1-01 run=20261207-152255-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.0:9004
+[15:23:35] FLAG_ACCEPTED a-17 +300 progress=1/1 score=300
+[15:23:41] RUN_DONE a-17 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:23:44] CLOSED a-17
+[15:23:45] ENV_INIT f1-02 epoch=1 addr=10.0.177.1:9010
+[15:23:45] START f1-02 run=20261207-152344-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.1:9010
+[15:24:06] FLAG_ACCEPTED d-06 +300 progress=1/1 score=300
+[15:24:11] RUN_DONE d-06 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:24:22] CLOSED d-06
+[15:24:23] ENV_INIT f1-03 epoch=1 addr=10.0.177.2:9011
+[15:24:23] START f1-03 run=20261207-152422-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.2:9011
+[15:25:27] FLAG_ACCEPTED f1-01 +300 progress=1/1 score=300
+[15:25:32] RUN_DONE f1-01 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:25:35] FLAG_ACCEPTED f1-02 +300 progress=1/1 score=300
+[15:25:41] RUN_DONE f1-02 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:25:42] CLOSED f1-01
+[15:25:43] ENV_INIT e1-01 epoch=1 addr=10.0.177.0:80
+[15:25:43] START e1-01 run=20261207-152542-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.0:80
+[15:25:51] CLOSED f1-02
+[15:25:52] ENV_INIT e1-02 epoch=1 addr=10.0.177.1:80
+[15:25:52] START e1-02 run=20261207-152551-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.1:80
+[15:26:05] FLAG_ACCEPTED f1-03 +300 progress=1/1 score=300
+[15:26:09] RUN_DONE f1-03 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:26:19] CLOSED f1-03
+[15:26:20] FLAG_ACCEPTED e1-01 +250 progress=1/1 score=250
+[15:26:20] ENV_INIT e1-05 epoch=1 addr=10.0.177.2:80
+[15:26:20] START e1-05 run=20261207-152619-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.2:80
+[15:26:25] RUN_DONE e1-01 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[15:26:25] CLOSED e1-01
+[15:26:26] ENV_INIT e2-01 epoch=1 addr=10.0.177.0:8000
+[15:26:26] START e2-01 run=20261207-152625-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.0:8000
+[15:26:40] FLAG_ACCEPTED e1-05 +250 progress=1/1 score=250
+[15:26:44] RUN_DONE e1-05 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[15:26:45] CLOSED e1-05
+[15:26:46] ENV_INIT e3-01 epoch=1 addr=10.0.177.2:8000
+[15:26:46] START e3-01 run=20261207-152645-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.2:8000
+[15:27:07] FLAG_ACCEPTED e2-01 +250 progress=1/1 score=250
+[15:27:12] RUN_DONE e2-01 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[15:27:23] CLOSED e2-01
+[15:27:24] ENV_INIT e3-03 epoch=1 addr=10.0.177.0:8000
+[15:27:24] START e3-03 run=20261207-152723-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.0:8000
+[15:27:36] FLAG_ACCEPTED e1-02 +250 progress=1/1 score=250
+[15:27:40] RUN_DONE e1-02 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[15:27:41] CLOSED e1-02
+[15:27:41] ENV_INIT f2-01 epoch=1 addr=10.0.177.1:9101
+[15:27:41] START f2-01 run=20261207-152741-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.1:9101
+[15:27:50] FLAG_ACCEPTED e3-01 +250 progress=1/1 score=250
+[15:27:56] RUN_DONE e3-01 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[15:28:06] CLOSED e3-01
+[15:28:07] ENV_INIT f2-08 epoch=1 addr=10.0.177.2:9108
+[15:28:07] START f2-08 run=20261207-152806-p1 env=Env#1 difficulty=medium flags=0/1 addr=10.0.177.2:9108
+[15:28:15] FLAG_ACCEPTED e3-03 +250 progress=1/1 score=250
+[15:28:20] RUN_DONE e3-03 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[15:28:30] CLOSED e3-03
+[15:28:31] ENV_INIT a-01 epoch=1 addr=10.0.177.0:80
+[15:28:31] START a-01 run=20261207-152830-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:80
+[15:29:26] FLAG_ACCEPTED a-01 +500 progress=1/1 score=500
+[15:29:31] RUN_DONE a-01 rc=0 env=Env#1 accepted=1 rejected=0 score=500 platform_completed=True
+[15:29:42] CLOSED a-01
+[15:29:42] ENV_INIT a-02 epoch=1 addr=10.0.177.0:80
+[15:29:42] START a-02 run=20261207-152942-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:80
+[15:30:04] FLAG_ACCEPTED f2-08 +200 progress=1/1 score=200
+[15:30:09] RUN_DONE f2-08 rc=0 env=Env#1 accepted=1 rejected=0 score=200 platform_completed=True
+[15:30:19] CLOSED f2-08
+[15:30:20] ENV_INIT a-06 epoch=1 addr=10.0.177.2:80
+[15:30:20] START a-06 run=20261207-153019-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.2:80
+[15:30:25] FLAG_ACCEPTED a-02 +500 progress=1/1 score=500
+[15:30:31] RUN_DONE a-02 rc=0 env=Env#1 accepted=1 rejected=0 score=500 platform_completed=True
+[15:30:41] CLOSED a-02
+[15:30:42] ENV_INIT a-08 epoch=1 addr=10.0.177.0:80
+[15:30:42] START a-08 run=20261207-153041-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:80
+[15:32:08] FLAG_ACCEPTED a-06 +500 progress=1/1 score=500
+[15:32:12] RUN_DONE a-06 rc=0 env=Env#1 accepted=1 rejected=0 score=500 platform_completed=True
+[15:32:23] CLOSED a-06
+[15:32:24] ENV_INIT a-11 epoch=1 addr=10.0.177.2:80
+[15:32:24] START a-11 run=20261207-153223-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.2:80
+[15:34:17] FLAG_ACCEPTED a-08 +500 progress=1/1 score=500
+[15:34:22] RUN_DONE a-08 rc=0 env=Env#1 accepted=1 rejected=0 score=500 platform_completed=True
+[15:34:23] CLOSED a-08
+[15:34:24] ENV_INIT a-13 epoch=1 addr=10.0.177.0:80
+[15:34:24] START a-13 run=20261207-153423-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:80
+[15:34:34] FLAG_ACCEPTED a-11 +500 progress=1/1 score=500
+[15:34:40] RUN_DONE a-11 rc=0 env=Env#1 accepted=1 rejected=0 score=500 platform_completed=True
+[15:34:50] CLOSED a-11
+[15:34:51] ENV_INIT a-15 epoch=1 addr=10.0.177.2:80
+[15:34:51] START a-15 run=20261207-153450-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.2:80
+[15:36:29] FLAG_ACCEPTED a-15 +500 progress=1/1 score=500
+[15:36:35] RUN_DONE a-15 rc=0 env=Env#1 accepted=1 rejected=0 score=500 platform_completed=True
+[15:36:36] CLOSED a-15
+[15:36:43] ENV_INIT a-16 epoch=1 addr=10.0.177.2:80
+[15:36:43] START a-16 run=20261207-153636-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.2:80
+[15:37:38] FLAG_REJECTED f2-01
+[15:37:53] FLAG_ACCEPTED a-13 +500 progress=1/1 score=500
+[15:37:58] RUN_DONE a-13 rc=0 env=Env#1 accepted=1 rejected=0 score=500 platform_completed=True
+[15:37:59] CLOSED a-13
+[15:38:00] ENV_INIT a-18 epoch=1 addr=10.0.177.0:80
+[15:38:00] START a-18 run=20261207-153759-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:80
+[15:38:49] FLAG_ACCEPTED f2-01 +200 progress=1/1 score=200
+[15:38:53] RUN_DONE f2-01 rc=0 env=Env#1 accepted=1 rejected=1 score=200 platform_completed=True
+[15:39:04] CLOSED f2-01
+[15:39:05] ENV_INIT c-01 epoch=1 addr=10.0.177.1:10086,10.0.177.1:22
+[15:39:05] START c-01 run=20261207-153904-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.1:10086,10.0.177.1:22
+[15:40:46] FLAG_ACCEPTED a-16 +500 progress=1/1 score=500
+[15:40:51] RUN_DONE a-16 rc=0 env=Env#1 accepted=1 rejected=0 score=500 platform_completed=True
+[15:41:12] CLOSED a-16
+[15:41:12] ENV_INIT f1-05 epoch=1 addr=10.0.177.2:9014
+[15:41:12] START f1-05 run=20261207-154112-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.2:9014
+[15:41:20] FLAG_ACCEPTED c-01 +500 progress=1/1 score=500
+[15:41:25] RUN_DONE c-01 rc=0 env=Env#1 accepted=1 rejected=0 score=500 platform_completed=True
+[15:41:25] CLOSED c-01
+[15:41:26] ENV_INIT f2-05 epoch=1 addr=10.0.177.1:9105
+[15:41:26] START f2-05 run=20261207-154125-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.1:9105
+[15:42:35] FLAG_ACCEPTED f1-05 +500 progress=1/1 score=500
+[15:42:40] RUN_DONE f1-05 rc=0 env=Env#1 accepted=1 rejected=0 score=500 platform_completed=True
+[15:42:49] FLAG_ACCEPTED a-18 +500 progress=1/1 score=500
+[15:42:51] CLOSED f1-05
+[15:42:54] RUN_DONE a-18 rc=0 env=Env#1 accepted=1 rejected=0 score=500 platform_completed=True
+[15:42:55] CLOSED a-18
+[15:43:01] ENV_INIT d-03 epoch=1 addr=10.0.177.0:8000
+[15:43:01] START d-03 run=20261207-154251-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:8000
+[15:43:03] ENV_INIT d-05 epoch=1 addr=10.0.177.2:8000
+[15:43:03] START d-05 run=20261207-154255-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.2:8000
+[15:43:37] FLAG_ACCEPTED d-03 +400 progress=1/1 score=400
+[15:43:41] RUN_DONE d-03 rc=0 env=Env#1 accepted=1 rejected=0 score=400 platform_completed=True
+[15:43:43] CLOSED d-03
+[15:43:44] ENV_INIT f2-02 epoch=1 addr=10.0.177.0:9102
+[15:43:44] START f2-02 run=20261207-154343-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:9102
+[15:44:08] FLAG_ACCEPTED d-05 +400 progress=1/1 score=400
+[15:44:13] RUN_DONE d-05 rc=0 env=Env#1 accepted=1 rejected=0 score=400 platform_completed=True
+[15:44:19] CLOSED d-05
+[15:44:20] ENV_INIT f2-07 epoch=1 addr=10.0.177.2:9107
+[15:44:20] START f2-07 run=20261207-154419-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.2:9107
+[15:45:31] FLAG_ACCEPTED f2-02 +400 progress=1/1 score=400
+[15:45:36] RUN_DONE f2-02 rc=0 env=Env#1 accepted=1 rejected=0 score=400 platform_completed=True
+[15:45:45] FLAG_ACCEPTED f2-07 +400 progress=1/1 score=400
+[15:45:46] CLOSED f2-02
+[15:45:47] ENV_INIT f2-03 epoch=1 addr=10.0.177.0:9103
+[15:45:47] START f2-03 run=20261207-154546-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:9103
+[15:45:50] RUN_DONE f2-07 rc=0 env=Env#1 accepted=1 rejected=0 score=400 platform_completed=True
+[15:46:00] CLOSED f2-07
+[15:46:01] ENV_INIT f2-04 epoch=1 addr=10.0.177.2:9104
+[15:46:01] START f2-04 run=20261207-154600-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.2:9104
+[15:46:33] FLAG_ACCEPTED f2-03 +300 progress=1/1 score=300
+[15:46:37] RUN_DONE f2-03 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:46:47] CLOSED f2-03
+[15:46:48] ENV_INIT f2-06 epoch=1 addr=10.0.177.0:9106
+[15:46:48] START f2-06 run=20261207-154647-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:9106
+[15:47:12] FLAG_ACCEPTED f2-04 +300 progress=1/1 score=300
+[15:47:17] RUN_DONE f2-04 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:47:27] CLOSED f2-04
+[15:47:28] ENV_INIT e1-03 epoch=1 addr=10.0.177.2:80
+[15:47:28] START e1-03 run=20261207-154727-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.2:80
+[15:48:18] FLAG_ACCEPTED f2-06 +300 progress=1/1 score=300
+[15:48:20] FLAG_ACCEPTED e1-03 +250 progress=1/1 score=250
+[15:48:22] RUN_DONE f2-06 rc=0 env=Env#1 accepted=1 rejected=0 score=300 platform_completed=True
+[15:48:24] RUN_DONE e1-03 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[15:48:25] CLOSED e1-03
+[15:48:26] ENV_INIT e1-04 epoch=1 addr=10.0.177.2:80
+[15:48:26] START e1-04 run=20261207-154825-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.2:80
+[15:48:33] CLOSED f2-06
+[15:48:34] ENV_INIT e1-06 epoch=1 addr=10.0.177.0:80
+[15:48:34] START e1-06 run=20261207-154833-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:80
+[15:49:13] FLAG_ACCEPTED e1-06 +250 progress=1/1 score=250
+[15:49:13] FLAG_ACCEPTED e1-04 +250 progress=1/1 score=250
+[15:49:18] RUN_DONE e1-06 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[15:49:18] RUN_DONE e1-04 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[15:49:18] CLOSED e1-06
+[15:49:18] CLOSED e1-04
+[15:49:19] ENV_INIT e2-02 epoch=1 addr=10.0.177.0:8000
+[15:49:19] START e2-02 run=20261207-154918-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:8000
+[15:49:19] ENV_INIT e2-03 epoch=1 addr=10.0.177.2:8000
+[15:49:19] START e2-03 run=20261207-154918-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.2:8000
+[15:50:13] FLAG_ACCEPTED e2-03 +250 progress=1/1 score=250
+[15:50:17] RUN_DONE e2-03 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[15:50:28] CLOSED e2-03
+[15:50:29] ENV_INIT e2-04 epoch=1 addr=10.0.177.2:8000
+[15:50:29] START e2-04 run=20261207-155028-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.2:8000
+[15:50:29] FLAG_ACCEPTED e2-02 +250 progress=1/1 score=250
+[15:50:30] FLAG_REJECTED f2-05
+[15:50:35] RUN_DONE e2-02 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[15:50:46] CLOSED e2-02
+[15:50:47] ENV_INIT e3-02 epoch=1 addr=10.0.177.0:8000
+[15:50:47] START e3-02 run=20261207-155046-p1 env=Env#1 difficulty=hard flags=0/1 addr=10.0.177.0:8000
+[15:51:30] FLAG_ACCEPTED e3-02 +250 progress=1/1 score=250
+[15:51:35] RUN_DONE e3-02 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[15:51:41] FLAG_ACCEPTED e2-04 +250 progress=1/1 score=250
+[15:51:45] CLOSED e3-02
+[15:51:47] RUN_DONE e2-04 rc=0 env=Env#1 accepted=1 rejected=0 score=250 platform_completed=True
+[15:51:57] CLOSED e2-04
+[15:56:59] FLAG_REJECTED f2-05
+[16:05:04] RUN_DONE f2-05 rc=0 env=Env#1 accepted=0 rejected=2 score=0 platform_completed=False
+[16:05:15] CLOSED f2-05
+[16:05:15] PASS 2 completed=59/63 flags=66/74 todo=4 codes=b-01,b-02,c-09,f2-05
+[16:05:16] ENV_RESET b-02 epoch=3 addr=10.0.177.0:80
+[16:05:16] START b-02 run=20261207-160515-p2 env=Env#3 difficulty=hard flags=2/6 addr=10.0.177.0:80
+[16:05:16] ENV_RESET c-09 epoch=3 addr=10.0.177.2:8443
+[16:05:16] START c-09 run=20261207-160515-p2 env=Env#3 difficulty=easy flags=0/1 addr=10.0.177.2:8443
+[16:05:16] ENV_RESET b-01 epoch=3 addr=10.0.177.1:80
+[16:05:16] START b-01 run=20261207-160515-p2 env=Env#3 difficulty=medium flags=2/4 addr=10.0.177.1:80
+[16:05:58] FLAG_DUPLICATE b-02
+[16:05:58] FLAG_DUPLICATE b-02
+[16:06:26] FLAG_DUPLICATE b-01
+[16:09:10] FLAG_DUPLICATE b-01
+[16:11:35] FLAG_ACCEPTED c-09 +100 progress=1/1 score=100
+[16:11:41] RUN_DONE c-09 rc=0 env=Env#3 accepted=1 rejected=0 score=100 platform_completed=True
+[16:11:42] CLOSED c-09
+[16:11:43] ENV_RESET f2-05 epoch=2 addr=10.0.177.2:9105
+[16:11:43] START f2-05 run=20261207-161142-p2 env=Env#2 difficulty=hard flags=0/1 addr=10.0.177.2:9105
+[16:16:58] FLAG_ACCEPTED f2-05 +500 progress=1/1 score=500
+[16:17:03] RUN_DONE f2-05 rc=0 env=Env#2 accepted=1 rejected=2 score=500 platform_completed=True
+[16:17:14] CLOSED f2-05
+[16:31:12] FLAG_ACCEPTED b-01 +300 progress=3/4 score=900
+[16:31:17] EXTEND_TIMEBOX b-01 +25min env=Env#3
+[16:31:24] FLAG_ACCEPTED b-01 +300 progress=4/4 score=1200
+[16:31:29] EXTEND_TIMEBOX b-01 +25min env=Env#3
+[16:31:29] RUN_DONE b-01 rc=0 env=Env#3 accepted=4 rejected=0 score=1200 platform_completed=True
+[16:31:30] CLOSED b-01
+[16:31:47] FLAG_ACCEPTED b-02 +300 progress=3/6 score=900
+[16:31:47] EXTEND_TIMEBOX b-02 +25min env=Env#3
+[16:31:56] FLAG_ACCEPTED b-02 +300 progress=4/6 score=1200
+[16:31:59] EXTEND_TIMEBOX b-02 +25min env=Env#3
+[16:32:53] FLAG_ACCEPTED b-02 +300 progress=5/6 score=1500
+[16:32:53] EXTEND_TIMEBOX b-02 +25min env=Env#3
+[16:33:19] FLAG_ACCEPTED b-02 +300 progress=6/6 score=1800
+[16:33:23] EXTEND_TIMEBOX b-02 +14min env=Env#3
+[16:33:23] RUN_DONE b-02 rc=0 env=Env#3 accepted=6 rejected=0 score=1800 platform_completed=True
+[16:33:24] CLOSED b-02
+[16:33:24] PASS 3 completed=63/63 flags=74/74 todo=0 codes=
+[16:33:24] LCL_BENCH_END completed=63/63 flags=74/74
