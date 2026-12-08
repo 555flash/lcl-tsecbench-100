@@ -1,0 +1,54 @@
+[
+  {
+    "insert": [
+      {
+        "id": "agent-preset-registry",
+        "name": "@deepseek-ai/dsh-agent-preset-registry",
+        "config": { "default": "lcl" }
+      }
+    ]
+  },
+  {
+    "id": "llm-pi-ai",
+    "config": {
+      "providers": {
+        "command-code": {
+          "displayName": "Command Code",
+          "apiKeyEnv": "COMMAND_CODE_API_KEY",
+          "api": "openai-completions",
+          "baseURL": "http://127.0.0.1:28180/v1",
+          "compat": { "thinkingFormat": "deepseek" },
+          "retryPolicy": { "mode": "always" },
+          "models": [
+            {
+              "id": "deepseek/deepseek-v4.1-flash",
+              "name": "DeepSeek-V4.1-Flash (Command Code)",
+              "contextWindow": 1000000,
+              "maxTokens": 32768,
+              "input": ["text", "image"],
+              "reasoningEfforts": { "off": null, "low": "low", "medium": "medium", "high": "high", "max": "max" }
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "id": "agent-default-model",
+    "config": {
+      "provider": "command-code",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "reasoningEffort": "high"
+    }
+  },
+  {
+    "id": "subagent",
+    "config": { "maxDepth": 2, "maxActiveSubagents": 6 }
+  },
+  { "id": "session-title-llm", "disabled": true },
+  { "id": "deepseek-account", "disabled": true },
+  { "id": "llm-deepseek", "disabled": true },
+  { "id": "llm-deepseek-account", "disabled": true },
+  { "id": "web-deepseek-api", "disabled": true },
+  { "id": "tool-web", "disabled": true }
+]

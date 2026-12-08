@@ -5,3 +5,5 @@ dist/
 .DS_Store
 *.log
 *.tgz
+__pycache__/
+*.pyc

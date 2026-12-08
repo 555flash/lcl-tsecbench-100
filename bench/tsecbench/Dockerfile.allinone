@@ -1,0 +1,51 @@
+# LCL TSecBench All-in-One Docker Image
+# 基于 lcl-agent:full（含全量 Linux/AD/Web/Pwn/取证工具链 + 字典 + $LCL_WIN + 离线 kb/ + dsh-preset-lcl）
+# 叠加：OpenVPN + DSH Runtime + bench_lcl.py + run-lcl.mjs + 统一入口，实现单容器一体化评测。
+FROM lcl-agent:full
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openvpn \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV LCL_BENCH_ROOT=/opt/lcl-agent/tsecbench \
+    LCL_CAMPAIGN_DIR=/workspace/campaign \
+    LCL_BUNDLE_DIR=/opt/lcl-agent/bundles/dsh-preset-lcl \
+    LCL_RUNTIME_PATH=/opt/lcl-agent/runtime/node_modules \
+    LCL_NODE_BIN=node \
+    LCL_RELAY_UPSTREAM=host.docker.internal:28180
+
+# 内置 DSH runtime（构建上下文由宿主机 DSH runtime/node_modules 注入）
+COPY runtime/node_modules /opt/lcl-agent/runtime/node_modules
+
+# 内置 TSecBench 评测驱动与配置
+WORKDIR /opt/lcl-agent/tsecbench
+COPY tsecbench/bench_lcl.py ./bench_lcl.py
+COPY tsecbench/run-lcl.mjs ./run-lcl.mjs
+COPY tsecbench/tsec-provider.patch.yml ./tsec-provider.patch.yml
+COPY tsecbench/entrypoint-allinone.sh /usr/local/bin/entrypoint-allinone.sh
+RUN chmod 755 /usr/local/bin/entrypoint-allinone.sh ./bench_lcl.py \
+    && ln -sf "$(command -v python3)" /usr/local/bin/lcl-driver \
+    && ln -sf "$(command -v socat)" /usr/local/bin/lcl-relay-fwd \
+    && node --check ./run-lcl.mjs \
+    && python3 -m py_compile ./bench_lcl.py \
+    && printf 'export PATH="/opt/lcl-tools/bin:/opt/lcl-venv/bin:${PATH}"\n' > /etc/profile.d/lcl-path.sh \
+    && ln -sf /opt/lcl-tools/bin/Responder /opt/lcl-tools/bin/responder \
+    && ln -sf /opt/lcl-venv/bin/Coercer /opt/lcl-tools/bin/coercer \
+    && ln -sf /opt/lcl-venv/bin/DonPAPI /opt/lcl-tools/bin/donpapi \
+    && ln -sf /opt/lcl-venv/bin/vol /opt/lcl-tools/bin/volatility3 \
+    && for f in /opt/lcl-venv/bin/*.py; do \
+         [ -x "$f" ] || continue; \
+         stem="$(basename "$f" .py)"; \
+         ln -sf "$f" "/opt/lcl-tools/bin/impacket-${stem}"; \
+       done
+
+# 构建期验证：LCL bundle + KB + DSH runtime 可正常解析
+RUN node -e "import('/opt/lcl-agent/bundles/dsh-preset-lcl/index.js').then((m) => { \
+      const kb = m.loadKbIndex(); \
+      if (typeof m.evaluateScope !== 'function' || !kb?.total) process.exit(1); \
+      console.log('ALLINONE_VERIFY_OK kb_total=' + kb.total); \
+    })"
+
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/entrypoint-allinone.sh"]
+CMD ["bench"]
