@@ -1,4 +1,4 @@
-# LCL (`dsh-preset-lcl`) v1.7.0
+# LCL (`dsh-preset-lcl`) v1.7.1
 
 > **LCL**（*Link Connect Liquid* / *Lossless Context Layer*）——面向 DeepSeek Harness（DSH）的极简自主任务编排框架。
 > v0.2 的锚点不是「刷靶场」，而是**真实世界自主任务能力**：充分信任模型去探索，绝不信任模型独自宣布胜利。
